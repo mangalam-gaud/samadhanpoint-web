@@ -1,0 +1,59 @@
+# SamadhanPoint — Robots Exclusion Protocol
+# https://www.robotstxt.org/robotstxt.html
+
+User-agent: Googlebot
+Allow: /
+Allow: /manifest.json
+Allow: /sitemap.xml
+Allow: /og-share.jpg
+Allow: /og-image.jpg
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /apple-touch-icon.png
+Disallow: /api/
+Disallow: /admin/
+Disallow: /internal/
+Disallow: /*?tab=ADMIN
+Disallow: /*?tab=OFFICER
+Disallow: /*?tab=WORKER
+Disallow: /*?tab=WARD_HEAD
+Disallow: /*?tab=DEPARTMENT_HEAD
+Disallow: /*?tab=ZONAL_ADMIN
+Disallow: /*?tab=AUTHORITY
+Disallow: /*?tab=AUDITOR
+
+User-agent: Bingbot
+Allow: /
+Allow: /manifest.json
+Allow: /sitemap.xml
+Allow: /og-share.jpg
+Allow: /og-image.jpg
+Disallow: /api/
+Disallow: /admin/
+Disallow: /internal/
+
+User-agent: *
+Allow: /
+Allow: /manifest.json
+Allow: /sitemap.xml
+Allow: /og-share.jpg
+Allow: /og-image.jpg
+Allow: /favicon.ico
+Allow: /favicon.svg
+Allow: /apple-touch-icon.png
+
+# Disallow private backend APIs & internal staff workspaces
+Disallow: /api/
+Disallow: /admin/
+Disallow: /internal/
+Disallow: /*?tab=ADMIN
+Disallow: /*?tab=OFFICER
+Disallow: /*?tab=WORKER
+Disallow: /*?tab=WARD_HEAD
+Disallow: /*?tab=DEPARTMENT_HEAD
+Disallow: /*?tab=ZONAL_ADMIN
+Disallow: /*?tab=AUTHORITY
+Disallow: /*?tab=AUDITOR
+
+# Canonical XML Sitemap
+Sitemap: https://ais-pre-yqupbmw3gik3oupcqieoao-774161828322.asia-southeast1.run.app/sitemap.xml

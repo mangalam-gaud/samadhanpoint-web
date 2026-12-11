@@ -1,0 +1,88 @@
+{
+  "id": "/",
+  "short_name": "SamadhanPoint",
+  "name": "SamadhanPoint – Mumbai Civic Services",
+  "description": "Report neighborhood civic issues and track repairs across Mumbai's 24 wards in your language.",
+  "lang": "en-IN",
+  "dir": "ltr",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f6f5f0",
+  "theme_color": "#1e1d1b",
+  "prefer_related_applications": false,
+  "categories": ["government", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/pwa-192.webp",
+      "type": "image/webp",
+      "sizes": "192x192",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512.webp",
+      "type": "image/webp",
+      "sizes": "512x512",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Report Grievance",
+      "short_name": "Report",
+      "description": "Lodge a new municipal complaint with AI classification",
+      "url": "/?tab=CITIZEN&action=new",
+      "icons": [{ "src": "/pwa-192.webp", "sizes": "192x192" }]
+    },
+    {
+      "name": "Officer Queue",
+      "short_name": "Officer",
+      "description": "Access field officer dispatch queue and SLA timers",
+      "url": "/?tab=OFFICER",
+      "icons": [{ "src": "/pwa-192.webp", "sizes": "192x192" }]
+    }
+  ],
+  "launch_handler": {
+    "client_mode": ["navigate-existing", "auto"]
+  },
+  "edge_side_panel": {
+    "preferred_width": 480
+  },
+  "share_target": {
+    "action": "/?tab=CITIZEN&action=share",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
+  "protocol_handlers": [
+    {
+      "protocol": "web+samadhanpoint",
+      "url": "/?route=%s"
+    }
+  ],
+  "related_applications": []
+}

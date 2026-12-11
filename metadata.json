@@ -1,0 +1,12 @@
+{
+  "name": "Remix Mangaud-support",
+  "description": "SamadhanPoint — Unified Municipal Grievance Redressal, Field Ops & Civic Governance Platform",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

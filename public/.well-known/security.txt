@@ -1,0 +1,5 @@
+Contact: mailto:manglamgaud@gmail.com
+Expires: 2027-12-06T00:00:00.000Z
+Preferred-Languages: en, hi, mr
+Canonical: https://ais-pre-yqupbmw3gik3oupcqieoao-774161828322.asia-southeast1.run.app/.well-known/security.txt
+Policy: https://ais-pre-yqupbmw3gik3oupcqieoao-774161828322.asia-southeast1.run.app/?tab=TERMS
