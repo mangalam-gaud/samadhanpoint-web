@@ -98,7 +98,7 @@ export const WardManagementPanel: React.FC<WardManagementPanelProps> = ({
   // Form for quick creating Ward Head
   const [newOfficerName, setNewOfficerName] = useState('');
   const [newOfficerUsername, setNewOfficerUsername] = useState('');
-  const [newOfficerPassword, setNewOfficerPassword] = useState('WardHead@123');
+  const [newOfficerPassword, setNewOfficerPassword] = useState('');
   const [modalSuccess, setModalSuccess] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 

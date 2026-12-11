@@ -16,6 +16,7 @@ import { shouldShowOnScreenNotification } from './utils/notificationSettings';
 import { UserSession, Grievance, LanguageCode, UserRole } from './types';
 import { useLanguage } from './context/LanguageContext';
 import { csrfFetch, safeResponseJson } from './lib/csrf';
+import { setAuthToken, clearAuthToken, purgeLegacyBrowserAuthStorage } from './lib/authMemory';
 import { apiContentTranslator } from './lib/apiContentTranslator';
 import { isMunicipalStaffRole, canAccessTab } from './lib/rbac';
 import { lazyWithRetry } from './lib/lazyWithRetry';
@@ -433,23 +434,37 @@ export default function App() {
     }
   }, []);
 
-  // Restore Session on Mount
+  // Restore Session on Mount strictly from HttpOnly server cookie (/api/auth/me)
   useEffect(() => {
-    let sessionToUse: UserSession | null = null;
-    const stored = sessionStorage.getItem('NAGRIK_MITRA_SESSION');
-    if (stored) {
+    purgeLegacyBrowserAuthStorage();
+    let cancelled = false;
+
+    (async () => {
+      let sessionToUse: UserSession | null = null;
       try {
-        const parsed = JSON.parse(stored);
-        if (parsed?.role) {
-          sessionToUse = parsed;
-          setUserSession(parsed);
-          setActiveTab(getDefaultTabForRole(parsed.role));
+        const res = await fetch('/api/auth/me', { credentials: 'include' });
+        if (res.ok) {
+          const data = await safeResponseJson(res, { autoTranslate: false });
+          if (data?.authenticated && data.userSession?.role) {
+            sessionToUse = data.userSession;
+            setAuthToken(sessionToUse.token);
+            if (!cancelled) {
+              setUserSession(sessionToUse);
+              setActiveTab(getDefaultTabForRole(sessionToUse.role));
+            }
+          }
         }
       } catch (e) {
-        console.error('Session restore error', e);
+        console.warn('Session check skipped:', e);
       }
-    }
-    fetchGrievances(sessionToUse);
+      if (!cancelled) {
+        fetchGrievances(sessionToUse);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [fetchGrievances, getDefaultTabForRole]);
 
   // Session Timeout Countdown
@@ -500,10 +515,8 @@ export default function App() {
 
   const handleLoginSuccess = (session: UserSession) => {
     if (!session) return;
-    sessionStorage.setItem('NAGRIK_MITRA_SESSION', JSON.stringify(session));
-    if (session.token) {
-      sessionStorage.setItem('NAGRIK_MITRA_JWT_SESSION', JSON.stringify({ token: session.token }));
-    }
+    purgeLegacyBrowserAuthStorage();
+    setAuthToken(session.token);
     setUserSession(session);
     setActiveTab(getDefaultTabForRole(session.role));
     setRemainingSeconds(1800);
@@ -607,9 +620,9 @@ export default function App() {
   }, [userSession, getDefaultTabForRole, handleViewTicketByCode]);
 
   const handleLogout = () => {
-    sessionStorage.removeItem('NAGRIK_MITRA_SESSION');
-    sessionStorage.removeItem('NAGRIK_MITRA_JWT_SESSION');
-    sessionStorage.removeItem('MANGAUD_JWT_SESSION');
+    void csrfFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    clearAuthToken();
+    purgeLegacyBrowserAuthStorage();
     setIsChatbotOpen(false);
     setChatbotMode('chat');
     setChatbotAutoConnectLive(false);
@@ -982,7 +995,6 @@ export default function App() {
             }
             onUpdateSession={(updated) => {
               setUserSession(updated);
-              sessionStorage.setItem('NAGRIK_MITRA_SESSION', JSON.stringify(updated));
               addToast('success', 'Profile Updated', 'Your profile details have been saved.');
             }}
             onBack={() => setActiveTab(getDefaultTabForRole(userSession.role))}

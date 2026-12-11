@@ -1,6 +1,7 @@
 import React, { ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
 import { isDynamicImportError } from '../lib/lazyWithRetry';
+import { clearAuthToken, purgeLegacyBrowserAuthStorage } from '../lib/authMemory';
 
 interface Props {
   children: ReactNode;
@@ -57,14 +58,9 @@ export class ErrorBoundary extends React.Component<Props, State> {
   };
 
   private handleResetSession = () => {
-    try {
-      localStorage.removeItem('nagrik_mitra_user_session');
-      localStorage.removeItem('mangaud_user_session');
-      sessionStorage.removeItem('NAGRIK_MITRA_JWT_SESSION');
-      sessionStorage.removeItem('MANGAUD_JWT_SESSION');
-    } catch {
-      // ignore
-    }
+    clearAuthToken();
+    purgeLegacyBrowserAuthStorage();
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     window.location.href = '/';
   };
 

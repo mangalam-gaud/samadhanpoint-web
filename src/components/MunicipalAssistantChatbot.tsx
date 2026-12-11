@@ -35,6 +35,7 @@ import { csrfFetch, safeResponseJson } from '../lib/csrf';
 import { LiveVoiceCivicGuide } from './LiveVoiceCivicGuide';
 import { CivicGuideMark } from './CivicGuideMark';
 import { useLanguage } from '../context/LanguageContext';
+import { BrowserSpeechHandle, speakWithReliableBrowserTTS } from '../lib/browserSpeech';
 import type { CategoryType, LanguageCode, UrgencyLevel, UserSession } from '../types';
 
 export interface ChatMessage {
@@ -317,6 +318,7 @@ export const MunicipalAssistantChatbot: React.FC<MunicipalAssistantChatbotProps>
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
   const studioAudioRef = useRef<HTMLAudioElement | null>(null);
+  const browserSpeechRef = useRef<BrowserSpeechHandle | null>(null);
 
   useEffect(() => {
     if (isOpen && userSession) {
@@ -331,6 +333,7 @@ export const MunicipalAssistantChatbot: React.FC<MunicipalAssistantChatbotProps>
   useEffect(() => {
     return () => {
       studioAudioRef.current?.pause();
+      browserSpeechRef.current?.cancel();
     };
   }, []);
 
@@ -531,36 +534,38 @@ export const MunicipalAssistantChatbot: React.FC<MunicipalAssistantChatbotProps>
     }
   };
 
-  // Speak message aloud: uses studio Gemini 3.8 TTS voice when logged in, with instant browser fallback
+  // Speak message aloud: uses studio Gemini 3.8 TTS voice when logged in, with reliable Marathi/English browser fallback
   const speakMessage = async (id: string, text: string) => {
     if (speakingMsgId === id) {
       studioAudioRef.current?.pause();
       studioAudioRef.current = null;
-      window.speechSynthesis?.cancel();
+      browserSpeechRef.current?.cancel();
+      browserSpeechRef.current = null;
       setSpeakingMsgId(null);
       return;
     }
 
     studioAudioRef.current?.pause();
     studioAudioRef.current = null;
-    window.speechSynthesis?.cancel();
+    browserSpeechRef.current?.cancel();
+    browserSpeechRef.current = null;
 
     const cleanText = text.replace(/[*_#`]/g, '').trim();
     if (!cleanText) return;
+
+    const langCode: LanguageCode =
+      selectedLanguage === 'Marathi' || selectedLanguage === 'mr'
+        ? 'mr'
+        : selectedLanguage === 'Hindi' || selectedLanguage === 'hi'
+        ? 'hi'
+        : selectedLanguage === 'Bhojpuri' || selectedLanguage === 'bho'
+        ? 'bho'
+        : 'en';
 
     setSpeakingMsgId(id);
 
     if (userSession) {
       try {
-        const langCode: LanguageCode =
-          selectedLanguage === 'Marathi' || selectedLanguage === 'mr'
-            ? 'mr'
-            : selectedLanguage === 'Hindi' || selectedLanguage === 'hi'
-            ? 'hi'
-            : selectedLanguage === 'Bhojpuri' || selectedLanguage === 'bho'
-            ? 'bho'
-            : 'en';
-
         const res = await csrfFetch('/api/voice/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -579,39 +584,16 @@ export const MunicipalAssistantChatbot: React.FC<MunicipalAssistantChatbotProps>
           return;
         }
       } catch {
-        // Fall through cleanly to browser SpeechSynthesis
+        // Fall through cleanly to reliable browser SpeechSynthesis
       }
     }
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    let targetLang = 'en-IN';
-    if (selectedLanguage === 'Marathi' || selectedLanguage === 'mr') {
-      targetLang = 'mr-IN';
-    } else if (selectedLanguage === 'Hindi' || selectedLanguage === 'hi' || selectedLanguage === 'Bhojpuri' || selectedLanguage === 'bho') {
-      targetLang = 'hi-IN';
-    } else if (selectedLanguage === 'Gujarati') {
-      targetLang = 'gu-IN';
-    } else if (selectedLanguage === 'Tamil') {
-      targetLang = 'ta-IN';
-    } else if (selectedLanguage === 'Bengali') {
-      targetLang = 'bn-IN';
-    }
-    utterance.lang = targetLang;
-    const browserVoices = window.speechSynthesis?.getVoices?.() || [];
-    const femaleHints = /(neerja|swara|heera|aditi|raveena|lekha|veena|aarohi|kavya|ananya|isha|priya|kalpana|shruti|female|woman|google हिन्दी|google मराठी)/i;
-    const maleHints = /(ravi|prabhat|madhur|hemant|rishi|male|man\b|david|mark|alex|daniel)/i;
-    const localePrefix = targetLang.toLowerCase();
-    const indianFemale =
-      browserVoices.find((v) => v.lang.toLowerCase().startsWith(localePrefix) && femaleHints.test(v.name) && !maleHints.test(v.name)) ||
-      browserVoices.find((v) => v.lang.toLowerCase().startsWith(localePrefix) && !maleHints.test(v.name)) ||
-      browserVoices.find((v) => v.lang.toLowerCase().startsWith('en-in') && !maleHints.test(v.name));
-    if (indianFemale) {
-      utterance.voice = indianFemale;
-    }
-
-    utterance.onend = () => setSpeakingMsgId(null);
-    utterance.onerror = () => setSpeakingMsgId(null);
-    window.speechSynthesis.speak(utterance);
+    browserSpeechRef.current = speakWithReliableBrowserTTS({
+      text: cleanText,
+      language: langCode,
+      onEnd: () => setSpeakingMsgId(null),
+      onError: () => setSpeakingMsgId(null),
+    });
   };
 
   // Copy text to clipboard

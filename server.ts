@@ -12,7 +12,7 @@ import bcrypt from 'bcryptjs';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { INITIAL_GRIEVANCES } from './src/data/mockGrievances';
 import { Grievance, TriageAnalysisResult, CategoryType, LanguageCode, UrgencyLevel, UserSession, UserRole, CitizenAddress } from './src/types';
-import { isPGConfigured, seedInMemoryGrievances, seedDefaultAccounts, connectToPG, checkPGHealth, pool, getPGDiagnostics, initPGTables, getGrievanceFromPG, saveGrievanceToPG, deleteGrievanceFromPG, getAllGrievancesFromPG, saveUserProfileToPG, getUserProfileFromPG, saveBlacklistedTokenToBackup, getFilteredGrievancesFromPG, getAnalyticsFromPG, getAllManagedUsersFromPG, saveManagedUserToPG, deleteManagedUserFromPG, toggleBlockManagedUserInPG, getNextGrievanceSequenceNumber, verifyEmailInDb, saveOtpVerificationToPG, verifyOtpInPG, verifySecurityAnswerInDb, updateUserPasswordInDb } from './src/lib/db/pg';
+import { isPGConfigured, seedInMemoryGrievances, seedDefaultAccounts, connectToPG, checkPGHealth, pool, getPGDiagnostics, initPGTables, getGrievanceFromPG, saveGrievanceToPG, deleteGrievanceFromPG, getAllGrievancesFromPG, saveUserProfileToPG, getUserProfileFromPG, saveBlacklistedTokenToBackup, getFilteredGrievancesFromPG, getAnalyticsFromPG, getAllManagedUsersFromPG, saveManagedUserToPG, deleteManagedUserFromPG, toggleBlockManagedUserInPG, getNextGrievanceSequenceNumber, verifyEmailInDb, saveOtpVerificationToPG, verifyOtpInPG, verifySecurityAnswerInDb, updateUserPasswordInDb, hasAnyAdminAccountInStore, authenticateInMemoryManagedUser, updateInMemoryManagedUserPassword } from './src/lib/db/pg';
 import { sendOtpEmail, getSmtpStatus, updateSmtpConfig } from './src/lib/server/smtpMailer';
 import { generateGrievanceTrackingId, generateGrievanceEntityId } from './src/lib/idGenerator';
 import {
@@ -65,24 +65,68 @@ const app = express();
 app.set('trust proxy', 1);
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const JWT_SECRET = SESSION_JWT_SECRET;
+const DEMO_AUTH_ENABLED = process.env.ENABLE_DEMO_AUTH === 'true';
 
-function setSessionCookie(res: Response, token: string) {
+interface InMemoryRegisteredAccount {
+  id: string;
+  username: string;
+  email: string;
+  passwordHash: string;
+  role: UserRole;
+  fullName: string;
+  phone: string;
+  department: string;
+  wardJurisdiction: string;
+  securityQuestion: string;
+  securityAnswerHash: string;
+  userSession: UserSession;
+}
+
+const inMemoryRegisteredUsers = new Map<string, InMemoryRegisteredAccount>();
+
+function findInMemoryRegisteredUser(identifier: string): InMemoryRegisteredAccount | null {
+  const clean = identifier.trim().toLowerCase();
+  if (!clean) return null;
+  for (const acc of inMemoryRegisteredUsers.values()) {
+    if (acc.username.toLowerCase() === clean || acc.email.toLowerCase() === clean) {
+      return acc;
+    }
+  }
+  return null;
+}
+
+async function hasAnyAdminAccount(): Promise<boolean> {
+  if (await hasAnyAdminAccountInStore()) return true;
+  for (const acc of inMemoryRegisteredUsers.values()) {
+    if (acc.role === 'ADMIN' || acc.role === 'AUTHORITY') return true;
+  }
+  return false;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || forwardedProto.includes('https') || process.env.NODE_ENV === 'production';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const secureCtx = isHttpsRequest(req);
   res.cookie('sp_session', token, {
     httpOnly: true,
-    secure: true,
-    sameSite: 'none',
-    partitioned: true,
+    secure: secureCtx,
+    sameSite: secureCtx ? 'none' : 'lax',
+    ...(secureCtx ? { partitioned: true } : {}),
     path: '/',
     maxAge: 24 * 60 * 60 * 1000,
   });
 }
 
-function clearSessionCookie(res: Response) {
+function clearSessionCookie(req: Request, res: Response) {
+  const secureCtx = isHttpsRequest(req);
   res.clearCookie('sp_session', {
     httpOnly: true,
-    secure: true,
-    sameSite: 'none',
-    partitioned: true,
+    secure: secureCtx,
+    sameSite: secureCtx ? 'none' : 'lax',
+    ...(secureCtx ? { partitioned: true } : {}),
     path: '/',
   });
 }
@@ -1047,6 +1091,149 @@ app.get('/api/csrf-token', (req: Request, res: Response) => {
 app.use('/api', csrfProtectionMiddleware);
 
 // API ROUTE: Citizen User Registration
+// API ROUTE: Auth Configuration & First-Run Admin Status
+app.get('/api/auth/config', async (_req: Request, res: Response) => {
+  try {
+    const hasAdmin = await hasAnyAdminAccount();
+    return res.json({
+      success: true,
+      demoAuthEnabled: DEMO_AUTH_ENABLED,
+      needsAdminSetup: !DEMO_AUTH_ENABLED && !hasAdmin,
+    });
+  } catch {
+    return res.json({
+      success: true,
+      demoAuthEnabled: DEMO_AUTH_ENABLED,
+      needsAdminSetup: false,
+    });
+  }
+});
+
+// API ROUTE: One-Time First-Run Admin Account Bootstrap (strictly disabled once any admin exists)
+app.post('/api/auth/bootstrap-admin', authLimiter, async (req: Request, res: Response) => {
+  telemetryState.totalRequests++;
+  if (DEMO_AUTH_ENABLED) {
+    return res.status(403).json({
+      success: false,
+      error: 'First-run admin bootstrap is not used when demo auth mode is enabled.',
+    });
+  }
+
+  try {
+    const alreadyHasAdmin = await hasAnyAdminAccount();
+    if (alreadyHasAdmin) {
+      return res.status(409).json({
+        success: false,
+        error: 'An administrator account has already been initialized for this deployment.',
+      });
+    }
+
+    const rawUsername = sanitizeString(req.body.username || '').toLowerCase().trim();
+    const rawEmail = sanitizeString(req.body.email || '').toLowerCase().trim();
+    const rawName = sanitizeString(req.body.name || 'Municipal Commissioner').trim();
+    const rawPassword = String(req.body.password || '');
+
+    if (!rawUsername || !rawEmail || !rawPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'Username, official email, and a strong password (minimum 8 characters) are required.',
+      });
+    }
+
+    const safeUsernameRegex = /^[a-zA-Z0-9._%+-]+$/;
+    if (!safeUsernameRegex.test(rawUsername) || rawUsername.length < 3 || rawUsername.length > 64) {
+      return res.status(400).json({
+        success: false,
+        error: 'Username must be 3-64 characters using letters, numbers, dots, underscores, or hyphens.',
+      });
+    }
+
+    if (rawPassword.length < 8) {
+      return res.status(400).json({
+        success: false,
+        error: 'Administrator password must be at least 8 characters long.',
+      });
+    }
+
+    const salt = await bcrypt.genSalt(12);
+    const passwordHash = await bcrypt.hash(rawPassword, salt);
+    const adminId = `ADM-${Date.now().toString(36).toUpperCase()}`;
+
+    const userSession: UserSession = {
+      id: adminId,
+      name: rawName,
+      role: 'ADMIN',
+      username: rawUsername,
+      email: rawEmail,
+      phoneOrEmail: rawEmail,
+      department: 'Central Municipal Administration',
+      wardJurisdiction: 'ALL_WARDS',
+      preferredLanguage: 'en',
+      profileCompleted: true,
+    };
+
+    await saveManagedUserToPG({
+      id: adminId,
+      username: rawUsername,
+      fullName: rawName,
+      passwordHash,
+      email: rawEmail,
+      phone: '',
+      role: 'ADMIN',
+      department: 'Central Municipal Administration',
+      wardJurisdiction: 'ALL_WARDS',
+      createdByRole: 'ADMIN',
+      createdByUsername: 'first-run-setup',
+      isBlocked: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    inMemoryRegisteredUsers.set(adminId, {
+      id: adminId,
+      username: rawUsername,
+      email: rawEmail,
+      passwordHash,
+      role: 'ADMIN',
+      fullName: rawName,
+      phone: '',
+      department: 'Central Municipal Administration',
+      wardJurisdiction: 'ALL_WARDS',
+      securityQuestion: '',
+      securityAnswerHash: '',
+      userSession,
+    });
+
+    const token = jwt.sign(
+      {
+        id: userSession.id,
+        name: userSession.name,
+        role: userSession.role,
+        email: userSession.email,
+        phoneOrEmail: userSession.phoneOrEmail,
+        department: userSession.department,
+        wardJurisdiction: userSession.wardJurisdiction,
+      },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    userSession.token = token;
+    setSessionCookie(req, res, token);
+    logTelemetry('AuthService', `First-run administrator account initialized: ${rawUsername}`);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Administrator account initialized successfully.',
+      token,
+      userSession,
+    });
+  } catch (err) {
+    console.error('[Bootstrap Admin Error]', err);
+    return res.status(500).json({ success: false, error: 'Failed to initialize administrator account.' });
+  }
+});
+
 app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) => {
   telemetryState.totalRequests++;
   const { username, password, name, mobile, email, address, securityQuestion, securityAnswer } = req.body;
@@ -1058,20 +1245,32 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
     });
   }
 
+  if (String(password).length < 6) {
+    return res.status(400).json({
+      success: false,
+      error: 'Password must be at least 6 characters long.',
+    });
+  }
+
   const cleanUsername = sanitizeString(username).toLowerCase().trim();
+  const cleanEmail = sanitizeString(email).toLowerCase().trim();
   const selectedQuestion = sanitizeString(securityQuestion) || 'What was the name of your first elementary school?';
   const rawAnswer = sanitizeString(securityAnswer || '').trim().toLowerCase();
-  
+
   try {
     if (isPGConfigured) {
-      const existing = await pool.query('SELECT id FROM user_accounts WHERE username = $1 OR email = $2', [cleanUsername, email]);
+      const existing = await pool.query('SELECT id FROM user_accounts WHERE LOWER(TRIM(username)) = $1 OR LOWER(TRIM(email)) = $2', [cleanUsername, cleanEmail]);
       if (existing.rows.length > 0) {
         return res.status(400).json({
           success: false,
           error: `Username or Email is already registered. Please log in or choose different credentials.`,
         });
       }
-    } else if (PRESET_DEMO_ACCOUNTS[cleanUsername] || PRESET_DEMO_ACCOUNTS[email.toLowerCase().trim()]) {
+    } else if (
+      findInMemoryRegisteredUser(cleanUsername) ||
+      findInMemoryRegisteredUser(cleanEmail) ||
+      (DEMO_AUTH_ENABLED && (PRESET_DEMO_ACCOUNTS[cleanUsername] || PRESET_DEMO_ACCOUNTS[cleanEmail]))
+    ) {
       return res.status(400).json({
         success: false,
         error: `Username or Email is already registered. Please log in or choose different credentials.`,
@@ -1079,19 +1278,19 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
     }
 
     const salt = await bcrypt.genSalt(12);
-    const passwordHash = await bcrypt.hash(password, salt);
+    const passwordHash = await bcrypt.hash(String(password), salt);
     const securityAnswerHash = rawAnswer ? await bcrypt.hash(rawAnswer, 10) : '';
-    
+
     const userId = `CIT-${Date.now().toString(36).toUpperCase()}`;
     const userSession: UserSession = {
       id: userId,
       name: sanitizeString(name),
       role: 'CITIZEN',
-      phoneOrEmail: sanitizeString(email),
+      phoneOrEmail: cleanEmail,
       wardJurisdiction: sanitizeString(address.municipalWard || 'Ward K-West (Andheri West)'),
       preferredLanguage: 'en',
       username: cleanUsername,
-      email: sanitizeString(email),
+      email: cleanEmail,
       mobile: sanitizeString(mobile),
       securityQuestion: selectedQuestion,
       address: {
@@ -1110,7 +1309,7 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
       await pool.query(
         `INSERT INTO user_accounts (id, username, email, password_hash, role, security_question, security_answer_hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [userId, cleanUsername, sanitizeString(email), passwordHash, 'CITIZEN', selectedQuestion, securityAnswerHash]
+        [userId, cleanUsername, cleanEmail, passwordHash, 'CITIZEN', selectedQuestion, securityAnswerHash]
       );
 
       await pool.query(
@@ -1121,7 +1320,7 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
            security_question = EXCLUDED.security_question,
            security_answer_hash = EXCLUDED.security_answer_hash,
            data = EXCLUDED.data`,
-        [userId, cleanUsername, sanitizeString(email), passwordHash, sanitizeString(name), sanitizeString(mobile), sanitizeString(address.municipalWard || 'Ward K-West'), selectedQuestion, securityAnswerHash, JSON.stringify(userSession)]
+        [userId, cleanUsername, cleanEmail, passwordHash, sanitizeString(name), sanitizeString(mobile), sanitizeString(address.municipalWard || 'Ward K-West'), selectedQuestion, securityAnswerHash, JSON.stringify(userSession)]
       );
 
       await pool.query(
@@ -1140,16 +1339,20 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
       );
     } else {
       await saveUserProfileToPG(userSession);
-      const demoEntry = {
-        role: 'CITIZEN' as UserRole,
-        name: userSession.name,
-        dept: 'General Citizen Cell',
-        ward: userSession.wardJurisdiction || 'Ward K-West',
-        email: sanitizeString(email),
-        pass: password,
-      };
-      PRESET_DEMO_ACCOUNTS[cleanUsername] = demoEntry;
-      PRESET_DEMO_ACCOUNTS[sanitizeString(email).toLowerCase()] = demoEntry;
+      inMemoryRegisteredUsers.set(userId, {
+        id: userId,
+        username: cleanUsername,
+        email: cleanEmail,
+        passwordHash,
+        role: 'CITIZEN',
+        fullName: userSession.name,
+        phone: sanitizeString(mobile),
+        department: 'General Citizen Cell',
+        wardJurisdiction: userSession.wardJurisdiction || 'Ward K-West',
+        securityQuestion: selectedQuestion,
+        securityAnswerHash,
+        userSession,
+      });
     }
 
     const token = jwt.sign(
@@ -1157,6 +1360,9 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
         id: userSession.id,
         name: userSession.name,
         role: userSession.role,
+        username: userSession.username,
+        email: userSession.email,
+        mobile: userSession.mobile,
         phoneOrEmail: userSession.phoneOrEmail,
         wardJurisdiction: userSession.wardJurisdiction,
         address: userSession.address,
@@ -1166,7 +1372,7 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
     );
 
     userSession.token = token;
-    setSessionCookie(res, token);
+    setSessionCookie(req, res, token);
 
     logTelemetry('AuthService', `New Citizen User Registered: ${cleanUsername} (${userSession.name})`);
 
@@ -1182,28 +1388,23 @@ app.post('/api/auth/register', authLimiter, async (req: Request, res: Response) 
   }
 });
 
-// Pre-configured municipal demo credentials dictionary
+// Pre-configured municipal demo credentials dictionary (strictly gated behind ENABLE_DEMO_AUTH === 'true')
 const PRESET_DEMO_ACCOUNTS: Record<string, { role: UserRole; name: string; dept: string; ward: string; email: string; pass: string }> = {
   'mangaud': { role: 'ADMIN', name: 'Superadmin Manglam Gaud', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'mangaud@mumbai.gov.in', pass: 'system' },
   'mangaud@mumbai.gov.in': { role: 'ADMIN', name: 'Superadmin Manglam Gaud', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'mangaud@mumbai.gov.in', pass: 'system' },
   'citizen': { role: 'CITIZEN', name: 'Aarav Sharma (Citizen)', dept: 'General Citizen Cell', ward: 'Ward K-West', email: 'citizen@mumbai.gov.in', pass: 'Citizen@123' },
   'citizen@mumbai.gov.in': { role: 'CITIZEN', name: 'Aarav Sharma (Citizen)', dept: 'General Citizen Cell', ward: 'Ward K-West', email: 'citizen@mumbai.gov.in', pass: 'Citizen@123' },
-  'citizen@mangaud.com': { role: 'CITIZEN', name: 'Aarav Sharma (Citizen)', dept: 'General Citizen Cell', ward: 'Ward K-West', email: 'citizen@mangaud.com', pass: 'Citizen@123' },
   'admin': { role: 'ADMIN', name: 'Municipal Central Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'admin@mumbai.gov.in', pass: 'Admin@123' },
   'admin@mumbai.gov.in': { role: 'ADMIN', name: 'Municipal Central Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'admin@mumbai.gov.in', pass: 'Admin@123' },
-  'admin@mangaud.com': { role: 'ADMIN', name: 'Municipal Central Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'admin@mangaud.com', pass: 'Admin@123' },
   'authority': { role: 'AUTHORITY', name: 'Municipal Joint Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'authority@mumbai.gov.in', pass: 'Admin@123' },
   'authority@mumbai.gov.in': { role: 'AUTHORITY', name: 'Municipal Joint Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'authority@mumbai.gov.in', pass: 'Admin@123' },
-  'manglamgaud@gmail.com': { role: 'ADMIN', name: 'Manglam Gaud (Central Admin)', dept: 'Central Municipal Administration', ward: 'ALL_WARDS', email: 'manglamgaud@gmail.com', pass: 'Admin@123' },
   'worker.ramesh': { role: 'WORKER', name: 'Ramesh Shinde (Field Engineer)', dept: 'Roads & Infrastructure Engineering', ward: 'Ward K-West', email: 'worker.ramesh@mumbai.gov.in', pass: 'Worker@123' },
   'worker': { role: 'WORKER', name: 'Ramesh Shinde (Field Engineer)', dept: 'Roads & Infrastructure Engineering', ward: 'Ward K-West', email: 'worker.ramesh@mumbai.gov.in', pass: 'Worker@123' },
   'worker.ramesh@mumbai.gov.in': { role: 'WORKER', name: 'Ramesh Shinde (Field Engineer)', dept: 'Roads & Infrastructure Engineering', ward: 'Ward K-West', email: 'worker.ramesh@mumbai.gov.in', pass: 'Worker@123' },
   'head.swm': { role: 'DEPARTMENT_HEAD', name: 'Dr. Vikrant Kulkarni (Head SWM)', dept: 'Solid Waste Management', ward: 'ALL_WARDS', email: 'head.swm@mumbai.gov.in', pass: 'Dept@123' },
   'head.swm@mumbai.gov.in': { role: 'DEPARTMENT_HEAD', name: 'Dr. Vikrant Kulkarni (Head SWM)', dept: 'Solid Waste Management', ward: 'ALL_WARDS', email: 'head.swm@mumbai.gov.in', pass: 'Dept@123' },
-  'dept': { role: 'DEPARTMENT_HEAD', name: 'Dr. Vikrant Kulkarni (Head SWM)', dept: 'Solid Waste Management', ward: 'ALL_WARDS', email: 'head.swm@mumbai.gov.in', pass: 'Dept@123' },
   'wardhead.kwest': { role: 'WARD_HEAD', name: 'Sunil Patil (Ward Officer K-West)', dept: 'General Ward Administration', ward: 'Ward K-West', email: 'wardhead.kwest@mumbai.gov.in', pass: 'Ward@123' },
   'wardhead.kwest@mumbai.gov.in': { role: 'WARD_HEAD', name: 'Sunil Patil (Ward Officer K-West)', dept: 'General Ward Administration', ward: 'Ward K-West', email: 'wardhead.kwest@mumbai.gov.in', pass: 'Ward@123' },
-  'ward': { role: 'WARD_HEAD', name: 'Sunil Patil (Ward Officer K-West)', dept: 'General Ward Administration', ward: 'Ward K-West', email: 'wardhead.kwest@mumbai.gov.in', pass: 'Ward@123' },
   'officer': { role: 'OFFICER', name: 'Sanjay Deshmukh (Hydraulics Officer)', dept: 'Hydraulics & Water Supply', ward: 'Ward K-West', email: 'water.kwest@mumbai.gov.in', pass: 'Officer@123' },
   'water.kwest@mumbai.gov.in': { role: 'OFFICER', name: 'Sanjay Deshmukh (Hydraulics Officer)', dept: 'Hydraulics & Water Supply', ward: 'Ward K-West', email: 'water.kwest@mumbai.gov.in', pass: 'Officer@123' },
   'auditor': { role: 'AUDITOR', name: 'Pooja Iyer (Audit Inspector)', dept: 'Quality Control & Audit', ward: 'ALL_WARDS', email: 'auditor@mumbai.gov.in', pass: 'Auditor@123' },
@@ -1211,7 +1412,7 @@ const PRESET_DEMO_ACCOUNTS: Record<string, { role: UserRole; name: string; dept:
   'zonal': { role: 'ZONAL_ADMIN', name: 'Ashok Rao (Zonal Commissioner)', dept: 'Zonal Governance Zone-IV', ward: 'Zone-IV (K-West/P-South)', email: 'zonal.kwest@mumbai.gov.in', pass: 'Zonal@123' },
 };
 
-// API ROUTE: JWT Auth Login & Token Generation with Resilient Multi-Tier Auth
+// API ROUTE: JWT Auth Login & Token Generation
 app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => {
   telemetryState.totalRequests++;
   const rawUsername = req.body.username || req.body.name || req.body.email || '';
@@ -1234,7 +1435,7 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
     logTelemetry('SecurityAlert', `[Auth-SQLi-Blocked] Rejected suspicious login username attempt from IP ${ip}: "${username.slice(0, 50)}"`, 'WARN');
     return res.status(400).json({
       success: false,
-      error: 'Security Violation: Username contains invalid characters. SQL injection vectors are strictly prohibited.',
+      error: 'Invalid username format. Please check your username or email address.',
       code: 'INVALID_USERNAME_FORMAT'
     });
   }
@@ -1244,7 +1445,7 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
     let dbUser: any = null;
     let userSession: UserSession | null = null;
 
-    // 1. Check PostgreSQL database first via strictly parameterized query
+    // 1. Check PostgreSQL database first via strictly parameterized query + bcrypt
     if (isPGConfigured) try {
       const userResult = await pool.query(`
         SELECT 
@@ -1276,12 +1477,6 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
             }
           }
 
-          // Also check direct demo pass for seeded accounts
-          const demoInfo = PRESET_DEMO_ACCOUNTS[cleanInput];
-          if (!isMatch && demoInfo && (demoInfo.pass === password || (password === demoInfo.pass && row.username === cleanInput))) {
-            isMatch = true;
-          }
-
           if (isMatch) {
             dbUser = row;
             break;
@@ -1289,13 +1484,52 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
         }
       }
     } catch (pgErr) {
-      console.warn('[Auth PG fallback]: Database query failed, checking preset store:', pgErr);
+      console.warn('[Auth PG fallback]: Database query failed:', pgErr);
     }
 
-    // 2. Strict match against Preset Demo Accounts (Requires EXACT username and EXACT password)
-    if (!dbUser && PRESET_DEMO_ACCOUNTS[cleanInput]) {
+    // 2. Check bcrypt-hashed in-memory registered accounts (when DATABASE_URL is unset)
+    if (!dbUser) {
+      const memReg = findInMemoryRegisteredUser(cleanInput);
+      if (memReg && memReg.passwordHash) {
+        const matched = await bcrypt.compare(password, memReg.passwordHash).catch(() => false);
+        if (matched) {
+          dbUser = {
+            id: memReg.id,
+            username: memReg.username,
+            email: memReg.email,
+            role: memReg.role,
+            full_name: memReg.fullName,
+            phone: memReg.phone,
+            department: memReg.department,
+            ward_jurisdiction: memReg.wardJurisdiction,
+            data: memReg.userSession,
+            is_blocked: false,
+          };
+        }
+      }
+    }
+
+    // 3. Check bcrypt-hashed managed users in memory (admin bootstrap / managed officers)
+    if (!dbUser) {
+      const memManaged = await authenticateInMemoryManagedUser(cleanInput, password);
+      if (memManaged) {
+        dbUser = {
+          id: memManaged.id,
+          username: memManaged.username,
+          email: memManaged.email,
+          role: memManaged.role,
+          full_name: memManaged.fullName,
+          phone: memManaged.phone || '',
+          department: memManaged.department || 'Municipal Operations',
+          ward_jurisdiction: memManaged.wardJurisdiction || 'Ward K-West',
+          is_blocked: false,
+        };
+      }
+    }
+
+    // 4. Optional Demo Accounts — ONLY active when ENABLE_DEMO_AUTH=true is explicitly set
+    if (!dbUser && DEMO_AUTH_ENABLED && PRESET_DEMO_ACCOUNTS[cleanInput]) {
       const demoAccount = PRESET_DEMO_ACCOUNTS[cleanInput];
-      // Require exact demo password match
       if (demoAccount.pass === password) {
         dbUser = {
           id: `USR-${demoAccount.role}-${Date.now().toString(36).toUpperCase()}`,
@@ -1314,18 +1548,21 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
       logTelemetry('AuthService', `Failed login attempt for user: ${cleanInput}`);
       return res.status(401).json({
         success: false,
-        error: 'Invalid username or passphrase. Please verify your credentials or use the 1-Tap Quick Access Demo Accounts.',
+        error: 'Invalid username or password. Please verify your credentials and try again.',
       });
     }
 
     // Construct UserSession
     if (dbUser.data && typeof dbUser.data === 'object' && dbUser.data.role) {
-      userSession = dbUser.data;
+      userSession = { ...dbUser.data };
     } else {
       userSession = {
         id: dbUser.id || `USR-${Date.now()}`,
         name: dbUser.full_name || dbUser.username || 'Municipal User',
         role: dbUser.role as any,
+        username: dbUser.username,
+        email: dbUser.email || '',
+        mobile: dbUser.phone || '',
         phoneOrEmail: dbUser.email || dbUser.phone || dbUser.username,
         department: dbUser.department || 'Municipal Operations',
         wardJurisdiction: dbUser.ward_jurisdiction || 'Ward K-West',
@@ -1338,6 +1575,9 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
         id: userSession.id,
         name: userSession.name,
         role: userSession.role,
+        username: userSession.username,
+        email: userSession.email,
+        mobile: userSession.mobile,
         phoneOrEmail: userSession.phoneOrEmail,
         department: userSession.department,
         wardJurisdiction: userSession.wardJurisdiction,
@@ -1348,7 +1588,7 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
     );
 
     userSession.token = token;
-    setSessionCookie(res, token);
+    setSessionCookie(req, res, token);
     logTelemetry('AuthService', `User ${username} (${userSession.role}) logged in successfully.`);
 
     return res.json({
@@ -1367,9 +1607,16 @@ app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => 
   }
 });
 
-// API ROUTE: 1-Click Instant Demo Login (Zero-friction role switching)
-app.post('/api/auth/demo-login', async (req: Request, res: Response) => {
+// API ROUTE: 1-Click Instant Demo Login (Strictly disabled by default unless ENABLE_DEMO_AUTH=true)
+app.post('/api/auth/demo-login', authLimiter, async (req: Request, res: Response) => {
   telemetryState.totalRequests++;
+  if (!DEMO_AUTH_ENABLED) {
+    return res.status(403).json({
+      success: false,
+      error: 'Demo sign-in is disabled in this environment. Please sign in with your registered credentials.',
+    });
+  }
+
   const targetRole = (req.body.role || 'CITIZEN').toUpperCase();
 
   const DEMO_PRESETS: Record<string, UserSession> = {
@@ -1484,10 +1731,10 @@ app.post('/api/auth/demo-login', async (req: Request, res: Response) => {
     }
   };
 
-  const selectedSession = DEMO_PRESETS[targetRole] || DEMO_PRESETS['CITIZEN'];
+  const selectedSession = { ...(DEMO_PRESETS[targetRole] || DEMO_PRESETS['CITIZEN']) };
   const token = jwt.sign(selectedSession, JWT_SECRET, { expiresIn: '24h' });
   selectedSession.token = token;
-  setSessionCookie(res, token);
+  setSessionCookie(req, res, token);
 
   logTelemetry('AuthService', `1-Click Demo Login triggered for role: ${selectedSession.role}`);
 
@@ -1499,9 +1746,16 @@ app.post('/api/auth/demo-login', async (req: Request, res: Response) => {
   });
 });
 
-// API ROUTE: Citizen Guest Auth Token Generation
-app.post('/api/auth/guest', (req: Request, res: Response) => {
+// API ROUTE: Citizen Guest Auth Token Generation (Gated behind ENABLE_DEMO_AUTH)
+app.post('/api/auth/guest', authLimiter, (req: Request, res: Response) => {
   telemetryState.totalRequests++;
+  if (!DEMO_AUTH_ENABLED) {
+    return res.status(403).json({
+      success: false,
+      error: 'Guest sessions are disabled in this environment. Please create a citizen account or sign in.',
+    });
+  }
+
   const guestSession: UserSession = {
     id: `CIT-GUEST-${Date.now().toString(36).toUpperCase()}`,
     name: 'Citizen Guest',
@@ -1522,7 +1776,7 @@ app.post('/api/auth/guest', (req: Request, res: Response) => {
   );
 
   guestSession.token = token;
-  setSessionCookie(res, token);
+  setSessionCookie(req, res, token);
 
   return res.json({
     success: true,
@@ -1532,10 +1786,35 @@ app.post('/api/auth/guest', (req: Request, res: Response) => {
   });
 });
 
+// API ROUTE: Current Authenticated Session (Cookie / Bearer backed)
+app.get('/api/auth/me', async (req: Request, res: Response) => {
+  telemetryState.totalRequests++;
+  const { user, token } = extractUserSessionFromRequest(req);
+  if (!user || !token) {
+    return res.status(200).json({ success: true, authenticated: false, userSession: null });
+  }
+
+  let hydrated: UserSession = { ...user, token };
+  try {
+    const profile = await getUserProfileFromPG(user.id);
+    if (profile) {
+      hydrated = { ...profile, ...user, address: profile.address || user.address, token };
+    }
+  } catch {
+    // Use JWT claims if profile lookup is unavailable
+  }
+
+  return res.json({
+    success: true,
+    authenticated: true,
+    userSession: hydrated,
+  });
+});
+
 // API ROUTE: JWT Session Token Verification
 app.get('/api/auth/verify', (req: Request, res: Response) => {
   telemetryState.totalRequests++;
-  const user = (req as any).user as UserSession | null;
+  const { user } = extractUserSessionFromRequest(req);
   if (!user) {
     return res.status(401).json({ success: false, valid: false, error: 'Invalid or expired session token.' });
   }
@@ -1545,7 +1824,7 @@ app.get('/api/auth/verify', (req: Request, res: Response) => {
 // API ROUTE: JWT Session Token Refresh
 app.post('/api/auth/refresh', (req: Request, res: Response) => {
   telemetryState.totalRequests++;
-  const user = (req as any).user as UserSession | null;
+  const { user } = extractUserSessionFromRequest(req);
   if (!user) {
     return res.status(401).json({ success: false, error: 'Cannot refresh invalid or expired session.' });
   }
@@ -1555,6 +1834,8 @@ app.post('/api/auth/refresh', (req: Request, res: Response) => {
       id: user.id,
       name: user.name,
       role: user.role,
+      email: user.email,
+      mobile: user.mobile,
       phoneOrEmail: user.phoneOrEmail,
       department: user.department,
       wardJurisdiction: user.wardJurisdiction,
@@ -1568,7 +1849,7 @@ app.post('/api/auth/refresh', (req: Request, res: Response) => {
     ...user,
     token: newToken,
   };
-  setSessionCookie(res, newToken);
+  setSessionCookie(req, res, newToken);
 
   logTelemetry('AuthService', `JWT Session Token refreshed for user ${user.name} (${user.id}).`);
 
@@ -1586,7 +1867,7 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
   const extracted = extractUserSessionFromRequest(req);
   const tokenToInvalidate = req.body?.token || extracted.token;
 
-  clearSessionCookie(res);
+  clearSessionCookie(req, res);
 
   if (!tokenToInvalidate) {
     return res.json({
@@ -1606,7 +1887,7 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
 
   blacklistToken(tokenToInvalidate, expiresAtMs);
 
-  const user = (req as any).user as UserSession | null;
+  const user = extracted.user;
   const userName = user?.name || 'User';
 
   logTelemetry('AuthService', `JWT Session Token blacklisted and invalidated for ${userName}.`);
@@ -1680,8 +1961,29 @@ app.post('/api/auth/verify-email-db', authLimiter, async (req: Request, res: Res
       });
     }
 
-    // Check demo accounts as fallback
-    if (PRESET_DEMO_ACCOUNTS[email]) {
+    // Check registered in-memory accounts
+    const memReg = findInMemoryRegisteredUser(email);
+    if (memReg) {
+      return res.json({
+        success: true,
+        exists: true,
+        source: 'REGISTERED_MEMORY',
+        securityQuestion: memReg.securityQuestion || 'What was the name of your first elementary school?',
+        hasSecurityQuestion: Boolean(memReg.securityAnswerHash),
+        user: {
+          username: memReg.username,
+          role: memReg.role,
+          fullName: memReg.fullName,
+          maskedEmail: maskEmailForDisplay(memReg.email),
+          isBlocked: false,
+          securityQuestion: memReg.securityQuestion || 'What was the name of your first elementary school?',
+        },
+        message: `Account verified in municipal records: ${memReg.fullName} (${memReg.role}).`,
+      });
+    }
+
+    // Check demo accounts ONLY when demo auth is explicitly enabled
+    if (DEMO_AUTH_ENABLED && PRESET_DEMO_ACCOUNTS[email]) {
       const demo = PRESET_DEMO_ACCOUNTS[email];
       const demoQuestion = demo.role === 'CITIZEN' 
         ? 'What was the name of your first elementary school?'
@@ -1739,6 +2041,7 @@ app.post('/api/auth/send-otp', authLimiter, async (req: Request, res: Response) 
     let lookupSource = 'DATABASE';
 
     const dbCheck = await verifyEmailInDb(input);
+    const memReg = findInMemoryRegisteredUser(input);
     if (dbCheck.found && dbCheck.user) {
       verifiedAccount = {
         username: dbCheck.user.username,
@@ -1748,7 +2051,16 @@ app.post('/api/auth/send-otp', authLimiter, async (req: Request, res: Response) 
         phone: dbCheck.user.phone,
       };
       lookupSource = dbCheck.source;
-    } else if (PRESET_DEMO_ACCOUNTS[input]) {
+    } else if (memReg) {
+      verifiedAccount = {
+        username: memReg.username,
+        email: memReg.email,
+        fullName: memReg.fullName,
+        role: memReg.role,
+        phone: memReg.phone,
+      };
+      lookupSource = 'REGISTERED_MEMORY';
+    } else if (DEMO_AUTH_ENABLED && PRESET_DEMO_ACCOUNTS[input]) {
       const demo = PRESET_DEMO_ACCOUNTS[input];
       verifiedAccount = {
         username: input,
@@ -1827,10 +2139,8 @@ app.post('/api/auth/send-otp', authLimiter, async (req: Request, res: Response) 
         status: sendResult.success ? 'DELIVERED' : 'SIMULATED',
         transportType: sendResult.transportType,
         messageId: sendResult.messageId,
-        previewUrl: sendResult.previewUrl,
-        error: sendResult.error,
       },
-      demoOtp: otp, // For rapid testing in preview
+      ...(DEMO_AUTH_ENABLED ? { demoOtp: otp } : {}),
     });
   } catch (err: any) {
     console.error('[Send OTP Error]', err);
@@ -1887,25 +2197,27 @@ app.post('/api/auth/forgot-password', authLimiter, async (req: Request, res: Res
       console.warn('[Forgot Password] DB query error, checking preset accounts:', dbErr);
     }
 
-    // 2. Search in Preset Demo Accounts dictionary
+    // 2. Search in registered in-memory accounts (and optional demo accounts only when ENABLE_DEMO_AUTH=true)
     if (!matchedAccount) {
-      const presetUser = PRESET_DEMO_ACCOUNTS[identifier];
-      if (presetUser) {
+      const memReg = findInMemoryRegisteredUser(identifier);
+      if (memReg) {
         matchedAccount = {
-          username: identifier,
-          email: presetUser.email,
-          fullName: presetUser.name,
-          role: presetUser.role,
+          username: memReg.username,
+          email: memReg.email,
+          fullName: memReg.fullName,
+          role: memReg.role,
+          phone: memReg.phone,
         };
-      } else if (mobileSearch) {
-        // Match demo citizen mobile
-        matchedAccount = {
-          username: 'citizen',
-          email: 'citizen@mumbai.gov.in',
-          fullName: 'Aarav Sharma (Citizen)',
-          role: 'CITIZEN',
-          phone: '+91 98200 12345',
-        };
+      } else if (DEMO_AUTH_ENABLED) {
+        const presetUser = PRESET_DEMO_ACCOUNTS[identifier];
+        if (presetUser) {
+          matchedAccount = {
+            username: identifier,
+            email: presetUser.email,
+            fullName: presetUser.name,
+            role: presetUser.role,
+          };
+        }
       }
     }
 
@@ -1982,10 +2294,8 @@ app.post('/api/auth/forgot-password', authLimiter, async (req: Request, res: Res
         status: sendResult.success ? 'DELIVERED' : 'SIMULATED',
         transportType: sendResult.transportType,
         messageId: sendResult.messageId,
-        previewUrl: sendResult.previewUrl,
-        error: sendResult.error,
       },
-      demoOtp: otp, // Provided for instant testing in preview environment
+      ...(DEMO_AUTH_ENABLED ? { demoOtp: otp } : {}),
     });
   } catch (err: any) {
     console.error('[Forgot Password Error]', err);
@@ -2140,11 +2450,17 @@ app.post('/api/auth/reset-password', authLimiter, async (req: Request, res: Resp
       console.warn('[Reset Password] PG update failed, updating in-memory store:', dbErr);
     }
 
-    // 2. Sync in preset demo accounts store so immediate login succeeds
+    // 2. Sync bcrypt hash in memory stores
     const lowerUser = username.toLowerCase();
     const lowerEmail = email.toLowerCase();
-    if (PRESET_DEMO_ACCOUNTS[lowerUser]) PRESET_DEMO_ACCOUNTS[lowerUser].pass = newPassword;
-    if (PRESET_DEMO_ACCOUNTS[lowerEmail]) PRESET_DEMO_ACCOUNTS[lowerEmail].pass = newPassword;
+    const memReg = findInMemoryRegisteredUser(lowerUser) || findInMemoryRegisteredUser(lowerEmail);
+    if (memReg) memReg.passwordHash = newHash;
+    await updateInMemoryManagedUserPassword(lowerUser, newHash);
+    await updateInMemoryManagedUserPassword(lowerEmail, newHash);
+    if (DEMO_AUTH_ENABLED) {
+      if (PRESET_DEMO_ACCOUNTS[lowerUser]) PRESET_DEMO_ACCOUNTS[lowerUser].pass = newPassword;
+      if (PRESET_DEMO_ACCOUNTS[lowerEmail]) PRESET_DEMO_ACCOUNTS[lowerEmail].pass = newPassword;
+    }
 
     // Invalidate the reset token
     passwordResetStore.delete(targetToken);
@@ -2169,7 +2485,7 @@ app.post('/api/auth/reset-password-security-question', authLimiter, async (req: 
   telemetryState.totalRequests++;
   const { identifier, securityAnswer, newPassword, confirmPassword } = req.body;
   const cleanId = sanitizeString(identifier || '').toLowerCase().trim();
-  const cleanAns = sanitizeString(securityAnswer || '').trim();
+  const cleanAns = sanitizeString(securityAnswer || '').trim().toLowerCase();
 
   if (!cleanId || !cleanAns || !newPassword) {
     return res.status(400).json({
@@ -2193,12 +2509,13 @@ app.post('/api/auth/reset-password-security-question', authLimiter, async (req: 
   }
 
   try {
-    // 1. Verify existence in DB first
+    // 1. Verify existence in DB or in-memory registered accounts
     const dbCheck = await verifyEmailInDb(cleanId);
+    const memReg = findInMemoryRegisteredUser(cleanId);
     let username = cleanId;
     let email = cleanId;
 
-    if (!dbCheck.found && !PRESET_DEMO_ACCOUNTS[cleanId]) {
+    if (!dbCheck.found && !memReg && !(DEMO_AUTH_ENABLED && PRESET_DEMO_ACCOUNTS[cleanId])) {
       return res.status(404).json({
         success: false,
         error: `Account "${cleanId}" not found in municipal database. Please verify your credentials or register a Citizen account.`,
@@ -2208,32 +2525,48 @@ app.post('/api/auth/reset-password-security-question', authLimiter, async (req: 
     if (dbCheck.found && dbCheck.user) {
       username = dbCheck.user.username;
       email = dbCheck.user.email;
-    } else if (PRESET_DEMO_ACCOUNTS[cleanId]) {
+    } else if (memReg) {
+      username = memReg.username;
+      email = memReg.email;
+    } else if (DEMO_AUTH_ENABLED && PRESET_DEMO_ACCOUNTS[cleanId]) {
       const demo = PRESET_DEMO_ACCOUNTS[cleanId];
       username = cleanId;
       email = demo.email;
     }
 
     // 2. Validate Security Answer
-    const answerResult = await verifySecurityAnswerInDb(cleanId, cleanAns);
-    if (!answerResult.valid) {
+    let answerValid = false;
+    let answerError = 'Incorrect answer to security question. Please try again or use the Mail OTP option.';
+    if (memReg && memReg.securityAnswerHash) {
+      answerValid = await bcrypt.compare(cleanAns, memReg.securityAnswerHash).catch(() => false);
+    } else {
+      const answerResult = await verifySecurityAnswerInDb(cleanId, cleanAns);
+      answerValid = answerResult.valid;
+      if (answerResult.error) answerError = answerResult.error;
+    }
+
+    if (!answerValid) {
       return res.status(400).json({
         success: false,
-        error: answerResult.error || 'Incorrect answer to security question. Please try again or use the Mail OTP option.',
+        error: answerError,
       });
     }
 
-    // 3. Hash new password and update in PostgreSQL and Demo accounts
+    // 3. Hash new password and update in PostgreSQL & memory stores
     const salt = await bcrypt.genSalt(12);
     const newHash = await bcrypt.hash(newPassword, salt);
 
     await updateUserPasswordInDb(username, newHash);
 
-    // Sync in-memory demo presets
     const lowerUser = username.toLowerCase();
     const lowerEmail = email.toLowerCase();
-    if (PRESET_DEMO_ACCOUNTS[lowerUser]) PRESET_DEMO_ACCOUNTS[lowerUser].pass = newPassword;
-    if (PRESET_DEMO_ACCOUNTS[lowerEmail]) PRESET_DEMO_ACCOUNTS[lowerEmail].pass = newPassword;
+    if (memReg) memReg.passwordHash = newHash;
+    await updateInMemoryManagedUserPassword(lowerUser, newHash);
+    await updateInMemoryManagedUserPassword(lowerEmail, newHash);
+    if (DEMO_AUTH_ENABLED) {
+      if (PRESET_DEMO_ACCOUNTS[lowerUser]) PRESET_DEMO_ACCOUNTS[lowerUser].pass = newPassword;
+      if (PRESET_DEMO_ACCOUNTS[lowerEmail]) PRESET_DEMO_ACCOUNTS[lowerEmail].pass = newPassword;
+    }
 
     logTelemetry('AuthService', `Password successfully reset via Security Question for "${username}".`);
 
@@ -2301,10 +2634,20 @@ app.post('/api/auth/change-password', authLimiter, authGuard({ requireAuth: true
           currentVerified = await bcrypt.compare(currentPassword, pwRes.rows[0].password_hash);
         }
       } catch {
-        // Fall through to demo preset check
+        // Fall through to memory store checks
       }
     }
     if (!currentVerified) {
+      const memReg = findInMemoryRegisteredUser(cleanId);
+      if (memReg?.passwordHash) {
+        currentVerified = await bcrypt.compare(currentPassword, memReg.passwordHash).catch(() => false);
+      }
+    }
+    if (!currentVerified) {
+      const memManaged = await authenticateInMemoryManagedUser(cleanId, currentPassword);
+      if (memManaged) currentVerified = true;
+    }
+    if (!currentVerified && DEMO_AUTH_ENABLED) {
       for (const [key, val] of Object.entries(PRESET_DEMO_ACCOUNTS)) {
         if (key.toLowerCase() === cleanId || val.email.toLowerCase() === cleanId) {
           if (val.pass === currentPassword) {
@@ -2323,14 +2666,18 @@ app.post('/api/auth/change-password', authLimiter, authGuard({ requireAuth: true
     const salt = await bcrypt.genSalt(12);
     const newHash = await bcrypt.hash(newPassword, salt);
 
-    // Update in PG database
+    // Update in PG database & memory stores
     await updateUserPasswordInDb(cleanId, newHash);
+    const memReg = findInMemoryRegisteredUser(cleanId);
+    if (memReg) memReg.passwordHash = newHash;
+    await updateInMemoryManagedUserPassword(cleanId, newHash);
 
-    // Update in-memory demo presets
-    if (PRESET_DEMO_ACCOUNTS[cleanId]) PRESET_DEMO_ACCOUNTS[cleanId].pass = newPassword;
-    for (const [key, val] of Object.entries(PRESET_DEMO_ACCOUNTS)) {
-      if (val.email.toLowerCase() === cleanId || key.toLowerCase() === cleanId) {
-        val.pass = newPassword;
+    if (DEMO_AUTH_ENABLED) {
+      if (PRESET_DEMO_ACCOUNTS[cleanId]) PRESET_DEMO_ACCOUNTS[cleanId].pass = newPassword;
+      for (const [key, val] of Object.entries(PRESET_DEMO_ACCOUNTS)) {
+        if (val.email.toLowerCase() === cleanId || key.toLowerCase() === cleanId) {
+          val.pass = newPassword;
+        }
       }
     }
 

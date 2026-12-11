@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { getAuthToken } from '../lib/authMemory';
 import {
   WifiOff,
   UploadCloud,
@@ -127,15 +128,10 @@ export const AutoSubmitQueue: React.FC<AutoSubmitQueueProps> = ({
     const syncedRecords: Grievance[] = [];
     const errors: { item: OfflineGrievancePayload; error: string }[] = [];
 
-    const sessionStr = sessionStorage.getItem('NAGRIK_MITRA_JWT_SESSION') || sessionStorage.getItem('MANGAUD_JWT_SESSION');
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (sessionStr) {
-      try {
-        const session = JSON.parse(sessionStr);
-        if (session.token) {
-          headers['Authorization'] = `Bearer ${session.token}`;
-        }
-      } catch (_) {}
+    const authToken = getAuthToken();
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
     }
 
     try {

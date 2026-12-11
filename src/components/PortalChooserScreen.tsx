@@ -127,10 +127,6 @@ const PRIMARY_PORTALS = [
       'Automatic ward detection from your pincode or location',
       'Guaranteed resolution timelines with before & after repair photos'
     ],
-    user: 'citizen',
-    pass: 'Citizen@123',
-    name: 'Aarav Sharma',
-    sub: 'Ward K-West Resident',
     icon: User,
     iconBg: 'bg-brand-50 text-brand-600 dark:text-brand-400',
     buttonColor: 'bg-brand-600 hover:bg-brand-700 text-white'
@@ -145,10 +141,6 @@ const PRIMARY_PORTALS = [
       'Direct site navigation and work checklists',
       'Upload verified completion photos directly from the field'
     ],
-    user: 'worker.ramesh',
-    pass: 'Worker@123',
-    name: 'Ramesh Shinde',
-    sub: 'Roads & Infrastructure',
     icon: Briefcase,
     iconBg: 'bg-brand-50 text-brand-600 dark:text-brand-400',
     buttonColor: 'bg-brand-600 hover:bg-brand-700 text-white'
@@ -163,25 +155,21 @@ const PRIMARY_PORTALS = [
       'Automatic routing to the right engineering department',
       'Early overdue alerts and quality verification records'
     ],
-    user: 'admin',
-    pass: 'Admin@123',
-    name: 'Dr. Iqbal S. Chahal',
-    sub: 'Municipal Commissioner',
     icon: ShieldCheck,
     iconBg: 'bg-brand-50 text-brand-600 dark:text-brand-400',
     buttonColor: 'bg-brand-600 hover:bg-brand-700 text-white'
   }
 ];
 
-const DEMO_ACCOUNTS = [
-  { roleKey: 'CITIZEN', portalTab: 'CITIZEN', label: 'Citizen', user: 'citizen', pass: 'Citizen@123', name: 'Aarav Sharma' },
-  { roleKey: 'WORKER', portalTab: 'WORKER', label: 'Field Engineer', user: 'worker.ramesh', pass: 'Worker@123', name: 'Ramesh Shinde' },
-  { roleKey: 'OFFICER', portalTab: 'WORKER', label: 'Hydraulics Officer', user: 'officer', pass: 'Officer@123', name: 'Sanjay Deshmukh' },
-  { roleKey: 'ADMIN', portalTab: 'AUTHORITY', label: 'Commissioner', user: 'admin', pass: 'Admin@123', name: 'Dr. Iqbal S. Chahal' },
-  { roleKey: 'DEPARTMENT_HEAD', portalTab: 'AUTHORITY', label: 'Dept Head (SWM)', user: 'head.swm', pass: 'Dept@123', name: 'Dr. Vikrant Kulkarni' },
-  { roleKey: 'WARD_HEAD', portalTab: 'AUTHORITY', label: 'Ward Head', user: 'wardhead.kwest', pass: 'Ward@123', name: 'Sunil Patil' },
-  { roleKey: 'ZONAL_ADMIN', portalTab: 'AUTHORITY', label: 'Zonal Commissioner', user: 'zonal.kwest', pass: 'Zonal@123', name: 'Ashok Rao' },
-  { roleKey: 'AUDITOR', portalTab: 'AUTHORITY', label: 'Quality Auditor', user: 'auditor', pass: 'Auditor@123', name: 'Pooja Iyer' }
+const DEMO_ROLE_PRESETS = [
+  { roleKey: 'CITIZEN', portalTab: 'CITIZEN', label: 'Citizen' },
+  { roleKey: 'WORKER', portalTab: 'WORKER', label: 'Field Engineer' },
+  { roleKey: 'OFFICER', portalTab: 'WORKER', label: 'Hydraulics Officer' },
+  { roleKey: 'ADMIN', portalTab: 'AUTHORITY', label: 'Commissioner' },
+  { roleKey: 'DEPARTMENT_HEAD', portalTab: 'AUTHORITY', label: 'Dept Head (SWM)' },
+  { roleKey: 'WARD_HEAD', portalTab: 'AUTHORITY', label: 'Ward Head' },
+  { roleKey: 'ZONAL_ADMIN', portalTab: 'AUTHORITY', label: 'Zonal Commissioner' },
+  { roleKey: 'AUDITOR', portalTab: 'AUTHORITY', label: 'Quality Auditor' }
 ];
 
 const SAMPLE_PUBLIC_TICKETS: Record<string, Grievance> = {
@@ -317,16 +305,27 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
   }, [currentLanguage]);
 
   const [instantLoadingRole, setInstantLoadingRole] = useState<string | null>(null);
+  const [authConfig, setAuthConfig] = useState<{ demoAuthEnabled: boolean; needsAdminSetup: boolean }>({
+    demoAuthEnabled: false,
+    needsAdminSetup: false,
+  });
 
   // Auth Modal State
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'FORGOT_PASSWORD'>('LOGIN');
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'FORGOT_PASSWORD' | 'BOOTSTRAP_ADMIN'>('LOGIN');
   const [authRole, setAuthRole] = useState<'CITIZEN' | 'AUTHORITY' | 'WORKER'>('CITIZEN');
 
   // Login form state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  // First-Run Admin Bootstrap State
+  const [adminSetupName, setAdminSetupName] = useState('Municipal Commissioner');
+  const [adminSetupUsername, setAdminSetupUsername] = useState('admin');
+  const [adminSetupEmail, setAdminSetupEmail] = useState('');
+  const [adminSetupPassword, setAdminSetupPassword] = useState('');
+  const [adminSetupConfirm, setAdminSetupConfirm] = useState('');
 
   // Forgot Password & Recovery State
   const [forgotIdentifier, setForgotIdentifier] = useState('');
@@ -423,8 +422,31 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
     }
   }, [forgotOtpSent, forgotCountdown]);
 
-  // Instant 1-Tap Login
+  // Query backend auth configuration (demo gating & first-run admin setup availability)
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/config', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success) {
+          setAuthConfig({
+            demoAuthEnabled: Boolean(data.demoAuthEnabled),
+            needsAdminSetup: Boolean(data.needsAdminSetup),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Optional 1-Tap Demo Login (ONLY active when server explicitly enables ENABLE_DEMO_AUTH=true)
   const handleInstantDemoLogin = async (roleKey: string) => {
+    if (!authConfig.demoAuthEnabled) {
+      setAuthError('Demo sign-in is disabled in this environment. Please sign in with your registered account.');
+      return;
+    }
     setAuthError('');
     setInstantLoadingRole(roleKey);
     try {
@@ -434,43 +456,62 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
         body: JSON.stringify({ role: roleKey })
       });
       const data = await safeResponseJson(res);
-      if (data?.success && data.userSession) {
+      if (res.ok && data?.success && data.userSession) {
         onLoginSuccess(data.userSession);
         if (roleKey === 'CITIZEN') onSelectRole('CITIZEN');
         else if (roleKey === 'WORKER') onSelectRole('WORKER');
         else onSelectRole('AUTHORITY');
       } else {
-        handleDirectFallbackLogin(roleKey);
+        setAuthError(data?.error || 'Demo sign-in is disabled in this environment.');
       }
-    } catch (err) {
-      handleDirectFallbackLogin(roleKey);
+    } catch {
+      setAuthError('Unable to reach the authentication service. Please try again.');
     } finally {
       setInstantLoadingRole(null);
     }
   };
 
-  const handleDirectFallbackLogin = (roleKey: string) => {
-    const isCitizen = roleKey === 'CITIZEN';
-    const isWorker = roleKey === 'WORKER';
-    const isDeptHead = roleKey === 'DEPARTMENT_HEAD';
-    const isWardHead = roleKey === 'WARD_HEAD';
-    const isAuditor = roleKey === 'AUDITOR';
-    const isOfficer = roleKey === 'OFFICER';
-    const isZonal = roleKey === 'ZONAL_ADMIN';
-
-    const fallbackSession = {
-      id: `USR-${roleKey}-${Date.now().toString(36).toUpperCase()}`,
-      name: isCitizen ? 'Aarav Sharma' : isWorker ? 'Ramesh Shinde' : isDeptHead ? 'Dr. Vikrant Kulkarni' : isWardHead ? 'Sunil Patil' : isAuditor ? 'Pooja Iyer' : isOfficer ? 'Sanjay Deshmukh' : isZonal ? 'Ashok Rao' : 'Dr. Iqbal S. Chahal',
-      role: roleKey as any,
-      phoneOrEmail: isCitizen ? 'citizen@mumbai.gov.in' : isWorker ? 'worker.ramesh@mumbai.gov.in' : isOfficer ? 'water.kwest@mumbai.gov.in' : 'admin@mumbai.gov.in',
-      department: isCitizen ? 'General Citizen Cell' : isWorker ? 'Roads & Infrastructure' : isDeptHead ? 'Solid Waste Management' : isAuditor ? 'Quality Inspection & SLA Audit' : isOfficer ? 'Hydraulics & Water Supply' : isZonal ? 'Zonal Governance Zone-IV' : 'Central Municipal Administration',
-      wardJurisdiction: isCitizen || isWorker || isWardHead || isOfficer ? 'Ward K-West (Andheri West)' : 'ALL_WARDS',
-      profileCompleted: true
-    };
-    onLoginSuccess(fallbackSession);
-    if (isCitizen) onSelectRole('CITIZEN');
-    else if (isWorker) onSelectRole('WORKER');
-    else onSelectRole('AUTHORITY');
+  // First-Run Administrator Bootstrap
+  const handleBootstrapAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (!adminSetupName.trim() || !adminSetupUsername.trim() || !adminSetupEmail.trim() || !adminSetupPassword) {
+      setAuthError('Please complete all required administrator fields.');
+      return;
+    }
+    if (adminSetupPassword.length < 8) {
+      setAuthError('Administrator password must be at least 8 characters long.');
+      return;
+    }
+    if (adminSetupPassword !== adminSetupConfirm) {
+      setAuthError('Passwords do not match. Please verify both entries.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const res = await csrfFetch('/api/auth/bootstrap-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: adminSetupName.trim(),
+          username: adminSetupUsername.trim(),
+          email: adminSetupEmail.trim(),
+          password: adminSetupPassword,
+        }),
+      });
+      const data = await safeResponseJson(res);
+      if (res.ok && data?.success && data.userSession) {
+        setAuthConfig((prev) => ({ ...prev, needsAdminSetup: false }));
+        onLoginSuccess(data.userSession);
+        onSelectRole('AUTHORITY');
+      } else {
+        setAuthError(data?.error || 'Could not initialize administrator account.');
+      }
+    } catch {
+      setAuthError('Network error while initializing administrator account. Please try again.');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   // Standard Login
@@ -495,13 +536,11 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
         if (role === 'CITIZEN') onSelectRole('CITIZEN');
         else if (role === 'WORKER') onSelectRole('WORKER');
         else onSelectRole('AUTHORITY');
-      } else if (data?.error) {
-        setAuthError(data.error);
       } else {
-        handleDirectFallbackLogin(authRole);
+        setAuthError(data?.error || 'Invalid username or password. Please verify your credentials.');
       }
-    } catch (err: any) {
-      handleDirectFallbackLogin(authRole);
+    } catch {
+      setAuthError('Unable to reach the authentication service. Please check your connection and try again.');
     } finally {
       setAuthLoading(false);
     }
@@ -568,13 +607,11 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
       if (res.ok && data?.success) {
         onLoginSuccess(data.userSession || data.session);
         onSelectRole('CITIZEN');
-      } else if (data?.error) {
-        setAuthError(data.error);
       } else {
-        handleDirectFallbackLogin('CITIZEN');
+        setAuthError(data?.error || 'Could not complete registration. Please check your details and try again.');
       }
-    } catch (err: any) {
-      handleDirectFallbackLogin('CITIZEN');
+    } catch {
+      setAuthError('Unable to reach the registration service. Please check your connection and try again.');
     } finally {
       setAuthLoading(false);
     }
@@ -1337,6 +1374,8 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
                     ? t('Sign in to continue', activeLang)
                     : authMode === 'FORGOT_PASSWORD'
                     ? t('Account recovery', activeLang)
+                    : authMode === 'BOOTSTRAP_ADMIN'
+                    ? t('First-run admin setup', activeLang)
                     : t('Create citizen account', activeLang)}
                 </h3>
               </div>
@@ -1826,6 +1865,100 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
                   </div>
                 )}
               </div>
+            ) : authMode === 'BOOTSTRAP_ADMIN' ? (
+              <form onSubmit={handleBootstrapAdminSubmit} className="space-y-3.5 text-xs">
+                <div className="p-3 rounded-lg bg-surface-hover/70 border border-surface-border text-[11px] text-foreground leading-relaxed flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>{t("Initialize Administrator Account", activeLang)}</strong>
+                    <p className="text-muted-foreground mt-0.5">
+                      {t("Create the initial municipal administrator account for this deployment. This one-time setup locks automatically once completed.", activeLang)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-foreground font-semibold">{t("Full Name", activeLang)} *</label>
+                  <input
+                    type="text"
+                    required
+                    value={adminSetupName}
+                    onChange={(e) => setAdminSetupName(e.target.value)}
+                    placeholder="Municipal Commissioner"
+                    className="w-full px-3 py-2 rounded-lg bg-background border border-surface-border text-foreground focus:outline-none focus:border-brand-600 dark:focus:border-brand-400"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-foreground font-semibold">{t("Admin Username", activeLang)} *</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      value={adminSetupUsername}
+                      onChange={(e) => setAdminSetupUsername(e.target.value)}
+                      placeholder="admin"
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-surface-border text-foreground focus:outline-none focus:border-brand-600 dark:focus:border-brand-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-foreground font-semibold">{t("Official Email", activeLang)} *</label>
+                    <input
+                      type="email"
+                      required
+                      value={adminSetupEmail}
+                      onChange={(e) => setAdminSetupEmail(e.target.value)}
+                      placeholder="admin@yourcity.gov.in"
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-surface-border text-foreground focus:outline-none focus:border-brand-600 dark:focus:border-brand-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-foreground font-semibold">{t("Password (min 8 chars)", activeLang)} *</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={adminSetupPassword}
+                      onChange={(e) => setAdminSetupPassword(e.target.value)}
+                      placeholder="Minimum 8 characters"
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-surface-border text-foreground focus:outline-none focus:border-brand-600 dark:focus:border-brand-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-foreground font-semibold">{t("Confirm Password", activeLang)} *</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={adminSetupConfirm}
+                      onChange={(e) => setAdminSetupConfirm(e.target.value)}
+                      placeholder="Re-enter password"
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-surface-border text-foreground focus:outline-none focus:border-brand-600 dark:focus:border-brand-400"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-semibold transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {authLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                  <span>{t("Claim Admin Account & Sign In", activeLang)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => { setAuthMode('LOGIN'); setAuthError(''); }}
+                  className="w-full text-center text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  ← {t("Back to Sign In", activeLang)}
+                </button>
+              </form>
             ) : authMode === 'LOGIN' ? (
               <form onSubmit={handleLoginSubmit} className="space-y-4">
                 <div className="space-y-1.5">
@@ -1843,10 +1976,10 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder={
                       authRole === 'CITIZEN' 
-                        ? t('e.g. citizen, 9820012345, or citizen@mumbai.gov.in', activeLang) 
+                        ? t('Enter your registered username or email', activeLang) 
                         : authRole === 'WORKER' 
-                        ? t('e.g. worker.ramesh or EMP-402', activeLang) 
-                        : t('e.g. admin or head.swm', activeLang)
+                        ? t('Enter your field staff username or email', activeLang) 
+                        : t('Enter your official username or email', activeLang)
                     }
                     className="w-full px-3.5 py-2.5 rounded-lg bg-background border border-surface-border text-foreground text-xs placeholder-muted-foreground focus:outline-none focus:border-brand-600 dark:focus:border-brand-400"
                   />
@@ -1901,40 +2034,59 @@ export const PortalChooserScreen: React.FC<PortalChooserScreenProps> = ({
                     >
                       {t("Forgot password? Reset via OTP", activeLang)}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetPreset = authRole === 'CITIZEN' ? 'CITIZEN' : authRole === 'WORKER' ? 'WORKER' : 'ADMIN';
-                        handleInstantDemoLogin(targetPreset);
-                      }}
-                      className="text-brand-600 dark:text-brand-400 hover:underline font-semibold cursor-pointer"
-                    >
-                      {t("Quick Demo Access →", activeLang)}
-                    </button>
+
+                    {authConfig.demoAuthEnabled && (
+                      <button
+                        type="button"
+                        disabled={Boolean(instantLoadingRole)}
+                        onClick={() => {
+                          const targetPreset = authRole === 'CITIZEN' ? 'CITIZEN' : authRole === 'WORKER' ? 'WORKER' : 'ADMIN';
+                          handleInstantDemoLogin(targetPreset);
+                        }}
+                        className="text-brand-600 dark:text-brand-400 hover:underline font-semibold cursor-pointer"
+                      >
+                        {t("Quick Demo Access →", activeLang)}
+                      </button>
+                    )}
+
+                    {!authConfig.demoAuthEnabled && authRole === 'AUTHORITY' && authConfig.needsAdminSetup && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('BOOTSTRAP_ADMIN');
+                          setAuthError('');
+                        }}
+                        className="text-brand-600 dark:text-brand-400 hover:underline font-semibold cursor-pointer"
+                      >
+                        {t("First-Run Admin Setup →", activeLang)}
+                      </button>
+                    )}
                   </div>
 
-                  {/* Discreet Collapsible Evaluator Credentials — Strictly Inside Login Popup Only */}
-                  <details className="rounded-lg bg-surface-hover/50 border border-surface-border">
-                    <summary className="px-3 py-2 text-[11px] font-medium text-muted-foreground cursor-pointer select-none flex items-center justify-between list-none">
-                      <span className="flex items-center gap-1.5">
-                        <KeyRound className="w-3 h-3 text-brand-600 dark:text-brand-400" />
-                        <span>Demo Evaluator Credentials</span>
-                      </span>
-                      <span className="font-mono text-[10px] text-brand-600 dark:text-brand-400">Autofill</span>
-                    </summary>
-                    <div className="px-3 pb-2.5 pt-2 border-t border-surface-border flex flex-wrap gap-1.5">
-                      {DEMO_ACCOUNTS.filter(acc => acc.portalTab === authRole).map((acc) => (
-                        <button
-                          key={acc.roleKey}
-                          type="button"
-                          onClick={() => { setUsername(acc.user); setPassword(acc.pass); setAuthError(''); }}
-                          className="px-2.5 py-1 rounded-md bg-surface hover:bg-brand-50 dark:hover:bg-brand-100 border border-surface-border hover:border-brand-300 text-[11px] font-medium text-foreground transition-colors cursor-pointer"
-                        >
-                          {acc.label} <span className="font-mono text-[10px] text-muted-foreground">@{acc.user}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </details>
+                  {authConfig.demoAuthEnabled && (
+                    <details className="rounded-lg bg-surface-hover/50 border border-surface-border">
+                      <summary className="px-3 py-2 text-[11px] font-medium text-muted-foreground cursor-pointer select-none flex items-center justify-between list-none">
+                        <span className="flex items-center gap-1.5">
+                          <KeyRound className="w-3 h-3 text-brand-600 dark:text-brand-400" />
+                          <span>Demo Role Switcher</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-brand-600 dark:text-brand-400">1-Tap</span>
+                      </summary>
+                      <div className="px-3 pb-2.5 pt-2 border-t border-surface-border flex flex-wrap gap-1.5">
+                        {DEMO_ROLE_PRESETS.filter(acc => acc.portalTab === authRole).map((acc) => (
+                          <button
+                            key={acc.roleKey}
+                            type="button"
+                            disabled={Boolean(instantLoadingRole)}
+                            onClick={() => handleInstantDemoLogin(acc.roleKey)}
+                            className="px-2.5 py-1 rounded-md bg-surface hover:bg-brand-50 dark:hover:bg-brand-100 border border-surface-border hover:border-brand-300 text-[11px] font-medium text-foreground transition-colors cursor-pointer"
+                          >
+                            {acc.label}
+                          </button>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                 </div>
               </form>
             ) : (

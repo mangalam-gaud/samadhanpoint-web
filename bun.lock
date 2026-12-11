@@ -10,7 +10,7 @@
         "@types/ws": "^8.18.2",
         "bcryptjs": "^3.0.3",
         "dotenv": "^17.4.2",
-        "express": "^4.22.3",
+        "express": "4",
         "express-rate-limit": "^8.7.5",
         "helmet": "^8.3.0",
         "jsonwebtoken": "^9.0.3",
@@ -22,7 +22,7 @@
         "react-dom": "^19.3.1",
         "react-easy-crop": "^6.2.5",
         "recharts": "^3.11.3",
-        "ws": "^8.23.1",
+        "ws": "^8.23.2",
         "zod": "^4.6.7",
       },
       "devDependencies": {
@@ -729,7 +729,7 @@
 
     "web-streams-polyfill": ["web-streams-polyfill@3.3.3", "", {}, "sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw=="],
 
-    "ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
+    "ws": ["ws@8.23.2", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g=="],
 
     "xtend": ["xtend@4.0.2", "", {}, "sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ=="],
 

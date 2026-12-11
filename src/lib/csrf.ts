@@ -1,5 +1,6 @@
 import { rateLimitManager } from './rateLimitInterceptor';
 import { apiContentTranslator } from './apiContentTranslator';
+import { getAuthToken } from './authMemory';
 import { LanguageCode } from '../types';
 
 /**
@@ -68,17 +69,10 @@ export function resetCsrfTokenCache(): void {
 export async function csrfFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers || {});
   
-  // Attach JWT if available in session storage
-  try {
-    const sessionStr = sessionStorage.getItem("NAGRIK_MITRA_JWT_SESSION") || sessionStorage.getItem("NAGRIK_MITRA_SESSION") || sessionStorage.getItem("MANGAUD_JWT_SESSION");
-    if (sessionStr) {
-      const session = JSON.parse(sessionStr);
-      if (session?.token) {
-        headers.set("Authorization", `Bearer ${session.token}`);
-      }
-    }
-  } catch (e) {
-    // Ignore storage parse errors
+  // Attach short-lived in-memory bearer token if present (primary auth uses HttpOnly sp_session cookie)
+  const memoryToken = getAuthToken();
+  if (memoryToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
   }
 
   const method = (init?.method || 'GET').toUpperCase();

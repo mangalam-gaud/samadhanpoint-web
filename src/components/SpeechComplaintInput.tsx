@@ -181,6 +181,15 @@ export const SpeechComplaintInput: React.FC<SpeechComplaintInputProps> = ({
       };
 
       recognition.onerror = (event: any) => {
+        if (event.error === 'language-not-supported' && recognition.lang === 'mr-IN') {
+          try {
+            recognition.lang = 'hi-IN';
+            recognition.start();
+            return;
+          } catch (_) {
+            // fall through
+          }
+        }
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           setErrorMessage(t('Microphone permission is blocked. Allow microphone access in your browser/app settings, or type your complaint directly.', portalLang));
           shouldListenRef.current = false;

@@ -1,5 +1,6 @@
 import { Grievance } from '../types';
 import { csrfFetch, safeResponseJson } from '../lib/csrf';
+import { getAuthToken } from '../lib/authMemory';
 
 const DB_NAME = 'SamadhanPointGrievanceOfflineDB';
 const DB_VERSION = 2; // Incremented for full feature support
@@ -259,15 +260,10 @@ export async function syncPendingComplaints(
     const errors: any[] = [];
     const syncedRecords: Grievance[] = [];
 
-    const sessionStr = sessionStorage.getItem('NAGRIK_MITRA_JWT_SESSION') || sessionStorage.getItem('MANGAUD_JWT_SESSION');
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (sessionStr) {
-      try {
-        const session = JSON.parse(sessionStr);
-        if (session.token) {
-          headers['Authorization'] = `Bearer ${session.token}`;
-        }
-      } catch (e) {}
+    const authToken = getAuthToken();
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
     }
 
     for (const item of pending) {

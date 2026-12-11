@@ -9,6 +9,13 @@ import React, {
 } from 'react';
 import { useLanguage } from './LanguageContext';
 import { LanguageCode } from '../types';
+import { csrfFetch, safeResponseJson } from '../lib/csrf';
+import { getAuthToken } from '../lib/authMemory';
+import {
+  BrowserSpeechHandle,
+  selectBestIndianFemaleVoice,
+  speakWithReliableBrowserTTS,
+} from '../lib/browserSpeech';
 
 export interface TTSSegment {
   text: string;
@@ -214,6 +221,9 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const languageRef = useRef<LanguageCode>(language);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const selectedVoiceURIRef = useRef<string>(selectedVoiceURI);
+  const speechHandleRef = useRef<BrowserSpeechHandle | null>(null);
+  const studioAudioRef = useRef<HTMLAudioElement | null>(null);
+  const studioTtsCooldownUntilRef = useRef<number>(0);
 
   useEffect(() => {
     rateRef.current = rate;
@@ -285,34 +295,30 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const resolveVoice = useCallback((): { voice: SpeechSynthesisVoice | null; lang: string } => {
-    const preferredLocales = LANG_LOCALE_MAP[languageRef.current] || ['en-IN', 'en-US'];
-    const allVoices = voicesRef.current;
-
-    if (selectedVoiceURIRef.current) {
-      const explicit = allVoices.find((v) => v.voiceURI === selectedVoiceURIRef.current);
-      if (explicit) return { voice: explicit, lang: explicit.lang };
-    }
-
-    const femaleHints = /(neerja|swara|heera|aditi|raveena|lekha|veena|aarohi|kavya|ananya|isha|priya|kalpana|shruti|female|woman|google हिन्दी|google मराठी)/i;
-    const maleHints = /(ravi|prabhat|madhur|hemant|rishi|male|man\b|david|mark|alex|daniel)/i;
-
-    for (const locale of preferredLocales) {
-      const lower = locale.toLowerCase();
-      const localeMatches = allVoices.filter(
-        (v) => v.lang.toLowerCase() === lower || v.lang.toLowerCase().startsWith(lower)
-      );
-      const femaleExact = localeMatches.find((v) => femaleHints.test(v.name) && !maleHints.test(v.name));
-      if (femaleExact) return { voice: femaleExact, lang: femaleExact.lang };
-      const nonMale = localeMatches.find((v) => !maleHints.test(v.name));
-      if (nonMale) return { voice: nonMale, lang: nonMale.lang };
-      if (localeMatches[0]) return { voice: localeMatches[0], lang: localeMatches[0].lang };
-    }
-
-    return { voice: null, lang: preferredLocales[0] || 'en-IN' };
+    const resolved = selectBestIndianFemaleVoice(
+      languageRef.current,
+      voicesRef.current,
+      selectedVoiceURIRef.current || undefined
+    );
+    return { voice: resolved.voice, lang: resolved.lang };
   }, []);
 
-  const stop = useCallback(() => {
-    runTokenRef.current += 1;
+  const cancelActivePlayback = useCallback(() => {
+    if (speechHandleRef.current) {
+      speechHandleRef.current.cancel();
+      speechHandleRef.current = null;
+    }
+    if (studioAudioRef.current) {
+      try {
+        studioAudioRef.current.onended = null;
+        studioAudioRef.current.onerror = null;
+        studioAudioRef.current.pause();
+        studioAudioRef.current.currentTime = 0;
+      } catch {
+        // Ignore audio pause error
+      }
+      studioAudioRef.current = null;
+    }
     if (isSupported) {
       try {
         window.speechSynthesis.cancel();
@@ -320,6 +326,11 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Ignore browser speech cancel error
       }
     }
+  }, [isSupported]);
+
+  const stop = useCallback(() => {
+    runTokenRef.current += 1;
+    cancelActivePlayback();
     queueRef.current = [];
     indexRef.current = 0;
     setIsSpeaking(false);
@@ -328,7 +339,11 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentIndex(0);
     setTotalSegments(0);
     clearHighlight();
-  }, [isSupported, clearHighlight]);
+  }, [cancelActivePlayback, clearHighlight]);
+
+  const hasActiveAuthSession = useCallback((): boolean => {
+    return Boolean(getAuthToken());
+  }, []);
 
   const speakIndex = useCallback(
     (idx: number, token: number) => {
@@ -353,20 +368,9 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsPaused(false);
       highlightElement(segment.element);
 
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore
-      }
+      cancelActivePlayback();
 
-      const utterance = new SpeechSynthesisUtterance(segment.text);
-      const { voice, lang } = resolveVoice();
-      utterance.lang = lang;
-      if (voice) utterance.voice = voice;
-      utterance.rate = rateRef.current;
-      utterance.pitch = 1.0;
-
-      utterance.onend = () => {
+      const advance = () => {
         if (token !== runTokenRef.current) return;
         if (idx + 1 < queueRef.current.length) {
           speakIndex(idx + 1, token);
@@ -378,27 +382,67 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       };
 
-      utterance.onerror = (ev) => {
+      const runBrowserVoice = () => {
         if (token !== runTokenRef.current) return;
-        // 'interrupted' and 'canceled' happen normally on skip/stop
-        if (ev.error === 'interrupted' || ev.error === 'canceled') return;
-        if (idx + 1 < queueRef.current.length) {
-          speakIndex(idx + 1, token);
-        } else {
-          setIsSpeaking(false);
-          setIsPaused(false);
-          clearHighlight();
-        }
+        speechHandleRef.current = speakWithReliableBrowserTTS({
+          text: segment.text,
+          language: languageRef.current,
+          rate: rateRef.current,
+          preferredVoiceURI: selectedVoiceURIRef.current || undefined,
+          onEnd: advance,
+          onError: advance,
+        });
       };
 
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        setIsSpeaking(false);
-        clearHighlight();
+      // Use studio Ananya Gemini TTS when signed in & available (delivers crisp native Marathi & Indian English),
+      // with automatic circuit-breaker fallback to reliable browser speech so playback is always instant.
+      const shouldTryStudio =
+        !selectedVoiceURIRef.current &&
+        hasActiveAuthSession() &&
+        Date.now() > studioTtsCooldownUntilRef.current &&
+        segment.text.length <= 500;
+
+      if (!shouldTryStudio) {
+        runBrowserVoice();
+        return;
       }
+
+      void (async () => {
+        try {
+          const res = await csrfFetch('/api/voice/speak', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: segment.text.slice(0, 500),
+              language: languageRef.current,
+            }),
+          });
+          if (token !== runTokenRef.current) return;
+          const data = await safeResponseJson(res, { autoTranslate: false });
+          if (res.ok && data?.audioBase64) {
+            const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+            audio.setAttribute('playsinline', 'true');
+            audio.playbackRate = Math.max(0.7, Math.min(1.6, rateRef.current));
+            studioAudioRef.current = audio;
+            audio.onended = () => {
+              if (studioAudioRef.current === audio) studioAudioRef.current = null;
+              advance();
+            };
+            audio.onerror = () => {
+              if (studioAudioRef.current === audio) studioAudioRef.current = null;
+              runBrowserVoice();
+            };
+            await audio.play();
+            return;
+          }
+          studioTtsCooldownUntilRef.current = Date.now() + 60_000;
+        } catch {
+          studioTtsCooldownUntilRef.current = Date.now() + 60_000;
+        }
+        runBrowserVoice();
+      })();
     },
-    [isSupported, resolveVoice, highlightElement, clearHighlight]
+    [isSupported, highlightElement, clearHighlight, cancelActivePlayback, hasActiveAuthSession]
   );
 
   const speakSegments = useCallback(
@@ -441,7 +485,11 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const pause = useCallback(() => {
     if (!isSupported || !isSpeaking || isPaused) return;
     try {
-      window.speechSynthesis.pause();
+      if (studioAudioRef.current && !studioAudioRef.current.paused) {
+        studioAudioRef.current.pause();
+      } else {
+        window.speechSynthesis.pause();
+      }
       setIsPaused(true);
     } catch {
       stop();
@@ -451,7 +499,11 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resume = useCallback(() => {
     if (!isSupported || !isPaused) return;
     try {
-      window.speechSynthesis.resume();
+      if (studioAudioRef.current && studioAudioRef.current.paused) {
+        void studioAudioRef.current.play();
+      } else {
+        window.speechSynthesis.resume();
+      }
       setIsPaused(false);
     } catch {
       speakIndex(indexRef.current, runTokenRef.current);
@@ -583,16 +635,10 @@ export const TTSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Cleanup speech synthesis on unmount
   useEffect(() => {
     return () => {
-      if (isSupported) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // Ignore
-        }
-      }
+      cancelActivePlayback();
       clearHighlight();
     };
-  }, [isSupported, clearHighlight]);
+  }, [cancelActivePlayback, clearHighlight]);
 
   const value = useMemo<TTSContextValue>(
     () => ({

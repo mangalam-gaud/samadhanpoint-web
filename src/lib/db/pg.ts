@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Pool } from 'pg';
 import { Grievance, UserSession } from '../../types';
 import fs from 'fs';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import path from 'path';
 
@@ -809,48 +810,100 @@ export async function initPGTables(): Promise<void> {
 }
 
 
+const DEMO_AUTH_ENABLED = process.env.ENABLE_DEMO_AUTH === 'true';
+
 export async function seedDefaultAccounts() {
+  // In production (default: ENABLE_DEMO_AUTH !== 'true'), NEVER seed hardcoded demo credentials.
+  // If ADMIN_INITIAL_PASSWORD is provided via environment secrets, bootstrap that single admin securely.
+  if (!DEMO_AUTH_ENABLED) {
+    const initialAdminPass = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
+    if (initialAdminPass.length >= 8) {
+      const adminUsername = (process.env.ADMIN_INITIAL_USERNAME || 'admin').trim().toLowerCase();
+      const adminEmail = (process.env.ADMIN_INITIAL_EMAIL || 'admin@mumbai.gov.in').trim().toLowerCase();
+      const hash = await bcrypt.hash(initialAdminPass, 12);
+      const adminId = 'USR-ADMIN-BOOTSTRAP';
+
+      if (!inMemoryManagedUsers.has(adminId)) {
+        inMemoryManagedUsers.set(adminId, {
+          id: adminId,
+          username: adminUsername,
+          fullName: 'Municipal Central Commissioner',
+          passwordHash: hash,
+          email: adminEmail,
+          phone: '',
+          role: 'ADMIN',
+          department: 'Central Municipal Administration',
+          wardJurisdiction: 'ALL_WARDS',
+          createdByRole: 'ADMIN',
+          createdByUsername: 'env-bootstrap',
+          isBlocked: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      if (isPGConfigured) {
+        try {
+          const existingAdmin = await pool.query(
+            `SELECT id FROM user_accounts WHERE role IN ('ADMIN', 'AUTHORITY') LIMIT 1`
+          );
+          if (existingAdmin.rows.length === 0) {
+            const sessionData = {
+              id: adminId,
+              name: 'Municipal Central Commissioner',
+              role: 'ADMIN',
+              phoneOrEmail: adminEmail,
+              department: 'Central Municipal Administration',
+              wardJurisdiction: 'ALL_WARDS',
+              profileCompleted: true,
+            };
+            await pool.query(
+              'INSERT INTO user_accounts (id, username, email, password_hash, role, is_blocked) VALUES ($1, $2, $3, $4, $5, false) ON CONFLICT (id) DO NOTHING',
+              [adminId, adminUsername, adminEmail, hash, 'ADMIN']
+            );
+            await pool.query(
+              `INSERT INTO users (id, username, email, password_hash, full_name, phone, role, department_name, ward_jurisdiction, is_blocked, data)
+               VALUES ($1, $2, $3, $4, $5, $6, 'ADMIN', $7, 'ALL_WARDS', false, $8)
+               ON CONFLICT (id) DO NOTHING`,
+              [adminId, adminUsername, adminEmail, hash, 'Municipal Central Commissioner', '', 'Central Municipal Administration', JSON.stringify(sessionData)]
+            );
+            await pool.query(
+              `INSERT INTO admins (id, full_name, phone, department, ward_jurisdiction, data)
+               VALUES ($1, $2, $3, $4, 'ALL_WARDS', $5)
+               ON CONFLICT (id) DO NOTHING`,
+              [adminId, 'Municipal Central Commissioner', '', 'Central Municipal Administration', JSON.stringify(sessionData)]
+            );
+          }
+        } catch (err) {
+          console.error('[PG Data Tier] Failed bootstrapping env admin account:', err);
+        }
+      }
+    }
+    return;
+  }
+
   const defaults = [
-    // 👑 AUTHORITIES (Central Administration & Zonal Commissioners)
     { username: 'mangaud', email: 'mangaud@mumbai.gov.in', password: 'system', role: 'ADMIN', name: 'Superadmin Manglam Gaud', dept: 'Central Municipal Administration', ward: 'ALL_WARDS' },
     { username: 'admin', email: 'authority@mumbai.gov.in', password: 'Admin@123', role: 'ADMIN', name: 'Central Authority Municipal Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS' },
     { username: 'authority', email: 'authority.hq@mumbai.gov.in', password: 'Admin@123', role: 'AUTHORITY', name: 'Municipal Joint Commissioner (HQ)', dept: 'Central Municipal Administration', ward: 'ALL_WARDS' },
-    { username: 'manglamgaud@gmail.com', email: 'manglamgaud@gmail.com', password: 'Admin@123', role: 'ADMIN', name: 'Administrator Manglam Gaud (Superadmin)', dept: 'Central Municipal Administration', ward: 'ALL_WARDS' },
     { username: 'zonal.kwest', email: 'zonal.kwest@mumbai.gov.in', password: 'Zonal@123', role: 'ZONAL_ADMIN', name: 'Ashok Rao (Zonal Commissioner Zone-IV)', dept: 'Zonal Governance Zone-IV', ward: 'Zone-IV (K-West/P-South)' },
-    { username: 'zonal.esouth', email: 'zonal.esouth@mumbai.gov.in', password: 'Zonal@123', role: 'ZONAL_ADMIN', name: 'Priya Nair (Zonal Commissioner Zone-II)', dept: 'Zonal Governance Zone-II', ward: 'Zone-II (E/F-South)' },
-    { username: 'zonal.fnsouth', email: 'zonal.fnsouth@mumbai.gov.in', password: 'Zonal@123', role: 'ZONAL_ADMIN', name: 'Rajesh Mehta (Zonal Commissioner Zone-III)', dept: 'Zonal Governance Zone-III', ward: 'Zone-III (G-North/H-East)' },
-    { username: 'zonal.centralsouth', email: 'zonal.central@mumbai.gov.in', password: 'Zonal@123', role: 'ZONAL_ADMIN', name: 'Deepak Verma (Zonal Commissioner Zone-I)', dept: 'Zonal Governance Zone-I', ward: 'Zone-I (A/B/C/D)' },
-
-    // 🏢 5 DEPARTMENTS (Department Heads, Junior Engineers, Field Workers)
     { username: 'head.swm', email: 'head.swm@mumbai.gov.in', password: 'Dept@123', role: 'DEPARTMENT_HEAD', name: 'Dr. Vikrant Kulkarni (Head SWM)', dept: 'Solid Waste Management', ward: 'ALL_WARDS' },
-    { username: 'head.roads', email: 'head.roads@mumbai.gov.in', password: 'Dept@123', role: 'DEPARTMENT_HEAD', name: 'Er. Nitin Jadhav (Chief Engineer Roads)', dept: 'Roads & Infrastructure Engineering', ward: 'ALL_WARDS' },
-    { username: 'head.water', email: 'head.water@mumbai.gov.in', password: 'Dept@123', role: 'DEPARTMENT_HEAD', name: 'Sunil Bapat (Chief Engineer Water)', dept: 'Hydraulics & Water Supply', ward: 'ALL_WARDS' },
     { username: 'officer', email: 'water.kwest@mumbai.gov.in', password: 'Officer@123', role: 'OFFICER', name: 'Sanjay Deshmukh (Hydraulics Triage Officer)', dept: 'Hydraulics & Water Supply', ward: 'Ward K-West' },
     { username: 'worker.ramesh', email: 'worker.ramesh@mumbai.gov.in', password: 'Worker@123', role: 'WORKER', name: 'Ramesh Shinde (Senior Field Engineer)', dept: 'Roads & Infrastructure Engineering', ward: 'Ward K-West' },
-
-    // 🔍 2 AUDITORS (Quality Inspection & Compliance)
     { username: 'auditor', email: 'auditor@mumbai.gov.in', password: 'Auditor@123', role: 'AUDITOR', name: 'Pooja Iyer (Lead Audit Inspector)', dept: 'Quality Control & Audit', ward: 'ALL_WARDS' },
-    { username: 'auditor.verma', email: 'auditor.verma@mumbai.gov.in', password: 'Auditor@123', role: 'AUDITOR', name: 'Amit Verma (Vigilance & SLA Compliance Officer)', dept: 'Quality Control & Audit', ward: 'ALL_WARDS' },
-
-    // 📍 10 WARDS (Executive Ward Officers)
     { username: 'wardhead.kwest', email: 'wardhead.kwest@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Sunil Patil (Ward Officer K-West)', dept: 'General Ward Administration', ward: 'Ward K-West (Andheri West)' },
-    { username: 'wardhead.keast', email: 'wardhead.keast@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Meera Sen (Ward Officer K-East)', dept: 'General Ward Administration', ward: 'Ward K-East (Andheri East)' },
-    { username: 'wardhead.asouth', email: 'wardhead.asouth@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Anand Kale (Ward Officer A)', dept: 'General Ward Administration', ward: 'Ward A (Colaba / Fort)' },
-    { username: 'wardhead.dward', email: 'wardhead.dward@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Sneha More (Ward Officer D)', dept: 'General Ward Administration', ward: 'Ward D (Malabar Hill)' },
-    { username: 'wardhead.fnorth', email: 'wardhead.fnorth@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Vikas Shinde (Ward Officer F-North)', dept: 'General Ward Administration', ward: 'Ward F-North (Matunga / Sion)' },
-    { username: 'wardhead.gnorth', email: 'wardhead.gnorth@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Arjun Rane (Ward Officer G-North)', dept: 'General Ward Administration', ward: 'Ward G-North (Dadar / Dharavi)' },
-    { username: 'wardhead.hwest', email: 'wardhead.hwest@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Kavita Joshi (Ward Officer H-West)', dept: 'General Ward Administration', ward: 'Ward H-West (Bandra West)' },
-    { username: 'wardhead.least', email: 'wardhead.least@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Sameer Khan (Ward Officer L)', dept: 'General Ward Administration', ward: 'Ward L (Kurla)' },
-    { username: 'wardhead.psouth', email: 'wardhead.psouth@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Prakash Sawant (Ward Officer P-South)', dept: 'General Ward Administration', ward: 'Ward P-South (Goregaon)' },
-    { username: 'wardhead.rcentral', email: 'wardhead.rcentral@mumbai.gov.in', password: 'Ward@123', role: 'WARD_HEAD', name: 'Rohit Gaikwad (Ward Officer R-Central)', dept: 'General Ward Administration', ward: 'Ward R-Central (Borivali)' },
-
-    // 👤 CITIZEN ACCOUNTS
     { username: 'citizen', email: 'citizen@mumbai.gov.in', password: 'Citizen@123', role: 'CITIZEN', name: 'Aarav Sharma (Citizen)', dept: 'General Citizen Cell', ward: 'Ward K-West' },
-    { username: 'citizen@mangaud.com', email: 'citizen@mangaud.com', password: 'Citizen@123', role: 'CITIZEN', name: 'Aarav Sharma (Citizen)', dept: 'General Citizen Cell', ward: 'Ward K-West' },
-    { username: 'admin@mangaud.com', email: 'admin@mangaud.com', password: 'Admin@123', role: 'ADMIN', name: 'Central Municipal Commissioner', dept: 'Central Municipal Administration', ward: 'ALL_WARDS' }
   ];
 
-  // Always seed in-memory managed users so in-memory mode has the complete roster
+  // Pre-compute bcrypt hashes for unique passwords
+  const passwordHashes = new Map<string, string>();
+  for (const acc of defaults) {
+    if (!passwordHashes.has(acc.password)) {
+      const salt = await bcrypt.genSalt(10);
+      passwordHashes.set(acc.password, await bcrypt.hash(acc.password, salt));
+    }
+  }
+
   for (const acc of defaults) {
     const memId = `MEM-${acc.username.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
     if (!inMemoryManagedUsers.has(memId)) {
@@ -858,7 +911,7 @@ export async function seedDefaultAccounts() {
         id: memId,
         username: acc.username,
         fullName: acc.name,
-        passwordPlain: acc.password,
+        passwordHash: passwordHashes.get(acc.password),
         email: acc.email,
         phone: '',
         role: acc.role,
@@ -880,22 +933,12 @@ export async function seedDefaultAccounts() {
   try {
     const countRes = await pool.query('SELECT count(*) as count FROM user_accounts');
     if (parseInt(countRes.rows[0]?.count || '0', 10) >= defaults.length) {
-      console.log('[PG Data Tier] Accounts already seeded.');
       return;
     }
-  } catch (e) {
+  } catch {
     // Continue if count check fails
   }
 
-  // Pre-compute bcrypt hashes for unique passwords
-  const passwordHashes = new Map<string, string>();
-  for (const acc of defaults) {
-    if (!passwordHashes.has(acc.password)) {
-      const salt = await bcrypt.genSalt(10);
-      passwordHashes.set(acc.password, await bcrypt.hash(acc.password, salt));
-    }
-  }
-  
   await Promise.all(defaults.map(async (acc) => {
     try {
       const existing = await pool.query('SELECT id FROM user_accounts WHERE username = $1 OR email = $2', [acc.username, acc.email]);
@@ -911,44 +954,35 @@ export async function seedDefaultAccounts() {
         wardJurisdiction: acc.ward,
         profileCompleted: true
       };
-      
+
       if (existing.rows.length === 0) {
         await pool.query(
           'INSERT INTO user_accounts (id, username, email, password_hash, role, is_blocked) VALUES ($1, $2, $3, $4, $5, false)',
           [id, acc.username, acc.email, hash, acc.role]
-        );
-      } else {
-        await pool.query(
-          'UPDATE user_accounts SET password_hash = $1, role = $2, is_blocked = false WHERE id = $3',
-          [hash, acc.role, id]
         );
       }
 
       await pool.query(
         `INSERT INTO users (id, username, email, password_hash, full_name, phone, role, department_name, ward_jurisdiction, is_blocked, data)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10)
-         ON CONFLICT (id) DO UPDATE SET
-           password_hash = EXCLUDED.password_hash,
-           role = EXCLUDED.role,
-           data = EXCLUDED.data,
-           is_blocked = false`,
+         ON CONFLICT (id) DO NOTHING`,
         [id, acc.username, acc.email, hash, acc.name, acc.email, acc.role, acc.dept, acc.ward, JSON.stringify(sessionData)]
       );
-      
+
       let table = 'citizens';
       if (['ADMIN', 'AUTHORITY', 'AUDITOR', 'ZONAL_ADMIN'].includes(acc.role)) table = 'admins';
       else if (['OFFICER', 'WARD_HEAD', 'DEPARTMENT_HEAD', 'WORKER'].includes(acc.role)) table = 'officers';
-      
+
       if (table === 'admins' || table === 'officers') {
         await pool.query(
           `INSERT INTO ${table} (id, full_name, phone, department, ward_jurisdiction, data) VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
+           ON CONFLICT (id) DO NOTHING`,
           [id, acc.name, acc.email, acc.dept, acc.ward, JSON.stringify(sessionData)]
         );
       } else {
         await pool.query(
           `INSERT INTO citizens (id, full_name, phone, data) VALUES ($1, $2, $3, $4)
-           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
+           ON CONFLICT (id) DO NOTHING`,
           [id, acc.name, acc.email, JSON.stringify(sessionData)]
         );
       }
@@ -961,12 +995,64 @@ export async function seedDefaultAccounts() {
 // Managed Users Storage & Operations
 const inMemoryManagedUsers: Map<string, any> = new Map();
 
+export async function hasAnyAdminAccountInStore(): Promise<boolean> {
+  if (isPGConfigured) {
+    try {
+      const res = await pool.query(
+        `SELECT 1 FROM user_accounts WHERE role IN ('ADMIN', 'AUTHORITY') AND is_blocked = false LIMIT 1`
+      );
+      if (res.rows.length > 0) return true;
+    } catch {
+      // Fall through to in-memory check
+    }
+  }
+  for (const u of inMemoryManagedUsers.values()) {
+    if ((u.role === 'ADMIN' || u.role === 'AUTHORITY') && !u.isBlocked) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function authenticateInMemoryManagedUser(identifier: string, password: string): Promise<any | null> {
+  const clean = identifier.trim().toLowerCase();
+  if (!clean || !password) return null;
+  for (const u of inMemoryManagedUsers.values()) {
+    if (u.isBlocked) continue;
+    const uname = String(u.username || '').trim().toLowerCase();
+    const uemail = String(u.email || '').trim().toLowerCase();
+    if (uname === clean || uemail === clean) {
+      if (u.passwordHash) {
+        const matched = await bcrypt.compare(password, u.passwordHash).catch(() => false);
+        if (matched) return u;
+      }
+    }
+  }
+  return null;
+}
+
+export async function updateInMemoryManagedUserPassword(identifier: string, passwordHash: string): Promise<boolean> {
+  const clean = identifier.trim().toLowerCase();
+  let updated = false;
+  for (const u of inMemoryManagedUsers.values()) {
+    const uname = String(u.username || '').trim().toLowerCase();
+    const uemail = String(u.email || '').trim().toLowerCase();
+    if (uname === clean || uemail === clean) {
+      u.passwordHash = passwordHash;
+      delete u.passwordPlain;
+      u.updatedAt = new Date().toISOString();
+      updated = true;
+    }
+  }
+  return updated;
+}
+
 export async function getAllManagedUsersFromPG(): Promise<any[]> {
   if (!isPGConfigured) {
     if (inMemoryManagedUsers.size === 0) {
       await seedDefaultAccounts();
     }
-    return Array.from(inMemoryManagedUsers.values());
+    return Array.from(inMemoryManagedUsers.values()).map(({ passwordHash: _ph, passwordPlain: _pp, ...safe }) => safe);
   }
   try {
     const res = await pool.query(`
@@ -982,25 +1068,11 @@ export async function getAllManagedUsersFromPG(): Promise<any[]> {
       LEFT JOIN admins a ON u.id = a.id
       ORDER BY u.created_at DESC
     `);
-    
-    const getDefaultPlainPassword = (role: string, username: string) => {
-      if (username === 'mangaud') return 'system';
-      if (role === 'ADMIN' || role === 'AUTHORITY') return 'Admin@123';
-      if (role === 'ZONAL_ADMIN') return 'Zonal@123';
-      if (role === 'DEPARTMENT_HEAD') return 'Dept@123';
-      if (role === 'WARD_HEAD') return 'Ward@123';
-      if (role === 'OFFICER') return 'Officer@123';
-      if (role === 'WORKER') return 'Worker@123';
-      if (role === 'AUDITOR') return 'Auditor@123';
-      if (role === 'CITIZEN') return 'Citizen@123';
-      return 'Default@123';
-    };
 
     const dbUsers = res.rows.map(r => ({
       id: r.id,
       username: r.username,
       fullName: r.fullName || r.username,
-      passwordPlain: getDefaultPlainPassword(r.role, r.username),
       email: r.email,
       phone: r.phone || '',
       role: r.role,
@@ -1015,18 +1087,19 @@ export async function getAllManagedUsersFromPG(): Promise<any[]> {
       completedTasksCount: r.role === 'WORKER' ? 14 : undefined,
     }));
 
-    // Merge in-memory created users if any
+    // Merge in-memory created users if any (never expose password hashes or plaintext)
     const all = [...dbUsers];
     inMemoryManagedUsers.forEach((memUser, id) => {
       if (!all.some(u => u.id === id || u.username === memUser.username)) {
-        all.push(memUser);
+        const { passwordHash: _ph, passwordPlain: _pp, ...safe } = memUser;
+        all.push(safe);
       }
     });
 
     return all;
   } catch (err) {
     console.error('Error fetching managed users from PG:', err);
-    return Array.from(inMemoryManagedUsers.values());
+    return Array.from(inMemoryManagedUsers.values()).map(({ passwordHash: _ph, passwordPlain: _pp, ...safe }) => safe);
   }
 }
 
@@ -1111,12 +1184,22 @@ export async function saveManagedUserToPG(user: any): Promise<any> {
     }
   }
 
-  inMemoryManagedUsers.set(user.id, user);
-  if (!isPGConfigured) return user;
-  try {
-    const salt = await bcrypt.genSalt(10);
-    const hash = await bcrypt.hash(user.passwordPlain || 'Default@123', salt);
+  const salt = await bcrypt.genSalt(12);
+  const existingMem = inMemoryManagedUsers.get(user.id);
+  const passwordHash = user.passwordHash
+    ? user.passwordHash
+    : user.passwordPlain
+    ? await bcrypt.hash(String(user.passwordPlain), salt)
+    : existingMem?.passwordHash || (await bcrypt.hash(crypto.randomBytes(24).toString('hex'), salt));
 
+  const { passwordPlain: _discardPlain, ...safeUser } = user;
+  const storedUser = { ...safeUser, passwordHash };
+  inMemoryManagedUsers.set(user.id, storedUser);
+  if (!isPGConfigured) {
+    const { passwordHash: _discardHash, ...publicUser } = storedUser;
+    return publicUser;
+  }
+  try {
     await pool.query(
       `INSERT INTO user_accounts (id, username, email, password_hash, role, is_blocked)
        VALUES ($1, $2, $3, $4, $5, $6)
@@ -1125,7 +1208,7 @@ export async function saveManagedUserToPG(user: any): Promise<any> {
        email = EXCLUDED.email,
        role = EXCLUDED.role,
        is_blocked = EXCLUDED.is_blocked`,
-      [user.id, user.username, user.email, hash, user.role, !!user.isBlocked]
+      [user.id, user.username, user.email, passwordHash, user.role, !!user.isBlocked]
     );
 
     let table = 'citizens';
@@ -1171,7 +1254,8 @@ export async function saveManagedUserToPG(user: any): Promise<any> {
     }
     console.error('Error saving managed user to PG:', err);
   }
-  return user;
+  const { passwordHash: _discardHash, ...publicUser } = storedUser;
+  return publicUser;
 }
 
 export async function deleteManagedUserFromPG(id: string): Promise<boolean> {
@@ -1321,9 +1405,18 @@ export async function verifySecurityAnswerInDb(identifier: string, answer: strin
   if (!isPGConfigured) {
     for (const user of inMemoryManagedUsers.values()) {
       if (user.email.toLowerCase() === cleanId || user.username.toLowerCase() === cleanId) {
-        const defaultAnswers = ['mumbai', 'bombay', 'saraswati', 'saraswati vidyalaya', 'school'];
-        if (defaultAnswers.some(a => cleanAns.includes(a) || a.includes(cleanAns))) {
-          return { valid: true, username: user.username, email: user.email, userId: user.id };
+        if (user.securityAnswerHash) {
+          const matched = await bcrypt.compare(cleanAns, user.securityAnswerHash).catch(() => false);
+          if (matched) {
+            return { valid: true, username: user.username, email: user.email, userId: user.id };
+          }
+          return { valid: false, error: 'Incorrect answer to security question. Please check and try again.' };
+        }
+        if (DEMO_AUTH_ENABLED) {
+          const defaultAnswers = ['mumbai', 'bombay', 'saraswati', 'saraswati vidyalaya', 'school'];
+          if (defaultAnswers.some(a => cleanAns === a)) {
+            return { valid: true, username: user.username, email: user.email, userId: user.id };
+          }
         }
         return { valid: false, error: 'Incorrect answer to security question. Please check and try again.' };
       }
@@ -1348,29 +1441,28 @@ export async function verifySecurityAnswerInDb(identifier: string, answer: strin
     const row = res.rows[0];
     const storedHash = row.answer_hash;
 
-    // If hashed answer exists in DB, compare via bcrypt or fallback plain comparison
+    // Require strict bcrypt match against the stored security answer hash
     if (storedHash) {
       const match = await bcrypt.compare(cleanAns, storedHash).catch(() => false);
-      if (match || storedHash.toLowerCase() === cleanAns) {
+      if (match) {
+        return { valid: true, username: row.username, email: row.email, userId: row.id };
+      }
+      return { valid: false, error: 'Incorrect answer to security question. Please check and try again.' };
+    }
+
+    if (DEMO_AUTH_ENABLED) {
+      const defaultAnswers: Record<string, string[]> = {
+        citizen: ['saraswati', 'saraswati vidyalaya', 'mumbai', 'school'],
+        admin: ['mumbai', 'bombay'],
+        authority: ['mumbai', 'bombay'],
+      };
+      const allowed = defaultAnswers[cleanId] || defaultAnswers[row.username.toLowerCase()] || [];
+      if (allowed.some(a => cleanAns === a)) {
         return { valid: true, username: row.username, email: row.email, userId: row.id };
       }
     }
 
-    // Default answers for pre-configured accounts
-    const defaultAnswers: Record<string, string[]> = {
-      citizen: ['saraswati', 'saraswati vidyalaya', 'mumbai', 'school'],
-      admin: ['mumbai', 'bombay'],
-      authority: ['mumbai', 'bombay'],
-      mangaud: ['mumbai', 'bombay'],
-      'manglamgaud@gmail.com': ['mumbai', 'bombay'],
-    };
-
-    const allowed = defaultAnswers[cleanId] || defaultAnswers[row.username.toLowerCase()] || ['mumbai', 'saraswati'];
-    if (allowed.some(a => cleanAns.includes(a) || a.includes(cleanAns))) {
-      return { valid: true, username: row.username, email: row.email, userId: row.id };
-    }
-
-    return { valid: false, error: 'Incorrect answer to security question. Please check and try again.' };
+    return { valid: false, error: 'Security question recovery is not configured for this account. Please use Email OTP recovery.' };
   } catch (err: any) {
     console.error('Error verifying security answer:', err);
     return { valid: false, error: 'Database error validating security answer.' };

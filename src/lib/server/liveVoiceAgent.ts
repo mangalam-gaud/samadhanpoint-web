@@ -583,18 +583,32 @@ export async function synthesizeVoiceAudio(params: {
       },
     });
 
-  let chosenVoice = preferredVoice;
+  const voiceCandidates = Array.from(
+    new Set(
+      ttsFallbackToCoreVoice
+        ? ['Kore', FALLBACK_INDIAN_FEMALE_VOICE]
+        : [preferredVoice, 'Kore', FALLBACK_INDIAN_FEMALE_VOICE]
+    )
+  );
+
+  let chosenVoice = voiceCandidates[0];
   let response: any;
-  try {
-    response = await callTts(chosenVoice);
-  } catch (err) {
-    if (chosenVoice !== FALLBACK_INDIAN_FEMALE_VOICE) {
-      ttsFallbackToCoreVoice = true;
-      chosenVoice = FALLBACK_INDIAN_FEMALE_VOICE;
-      response = await callTts(chosenVoice);
-    } else {
-      throw err;
+  let lastErr: any = null;
+  for (const candidate of voiceCandidates) {
+    try {
+      chosenVoice = candidate;
+      response = await callTts(candidate);
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (candidate === preferredVoice && candidate !== 'Kore' && candidate !== FALLBACK_INDIAN_FEMALE_VOICE) {
+        ttsFallbackToCoreVoice = true;
+      }
     }
+  }
+  if (!response) {
+    throw lastErr || new Error('Voice synthesis failed.');
   }
 
   const audioPart = response.candidates?.[0]?.content?.parts?.find(
@@ -1493,10 +1507,10 @@ export interface AgenticVoiceTurnResult {
 export type VoiceAgentToolDeps = Omit<LiveVoiceServerDeps, 'authenticateUpgrade'>;
 
 const MUMBAI_AREA_HINT_REGEX =
-  /\b(colaba|nariman|cuffe parade|fort|churchgate|marine lines|girgaon|kalbadevi|dongri|mazgaon|byculla|chinchpokli|malabar hill|tardeo|grant road|girgaum|worli|lower parel|parel|lalbaug|prabhadevi|dadar|matunga|mahim|dharavi|sion|wadala|bandra|khar|santacruz|vile parle|andheri|jogeshwari|juhu|versova|goregaon|malad|kandivali|borivali|dahisar|kurla|vidyavihar|chembur|govandi|mankhurd|deonar|ghatkopar|vikroli|vikhroli|kanjurmarg|bhandup|powai|mulund|nahur|ward\s+[a-z](?:[\s-]*(?:west|east|north|south|central))?)\b/i;
+  /\b(colaba|nariman|cuffe parade|fort|churchgate|marine lines|girgaon|kalbadevi|dongri|mazgaon|byculla|chinchpokli|malabar hill|tardeo|grant road|girgaum|worli|lower parel|parel|lalbaug|prabhadevi|dadar|matunga|mahim|dharavi|sion|wadala|bandra|khar|santacruz|vile parle|andheri|jogeshwari|juhu|versova|goregaon|malad|kandivali|borivali|dahisar|kurla|vidyavihar|chembur|govandi|mankhurd|deonar|ghatkopar|vikroli|vikhroli|kanjurmarg|bhandup|powai|mulund|nahur|ward\s+[a-z](?:[\s-]*(?:west|east|north|south|central))?)\b|(कुलाबा|कोलाबा|फोर्ट|चर्चगेट|डोंगरी|मरीन लाइन्स|काळबादेवी|गिरगाव|ग्रँट रोड|मलबार हिल|ताडदेव|भायखळा|माझगाव|माटुंगा|सायन|वडाळा|परळ|लालबाग|दादर|धारावी|माहीम|वरळी|प्रभादेवी|वांद्रे|बांद्रा|खार|सांताक्रूझ|विलेपार्ले|अंधेरी|जोगेश्वरी|जुहू|वर्सोवा|कुर्ला|साकीनाका|गोवंडी|मानखुर्द|चेंबूर|घाटकोपर|विक्रोळी|मालाड|गोरेगाव|गोरेगांव|बोरिवली|दहिसर|कांदिवली|भांडुप|पवई|कांजूरमार्ग|मुलुंड)/i;
 
 const CONFIRMATION_REGEX =
-  /^\s*(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|submit|submit it|go ahead|please submit|file it|lodge it|do it|haan|ha|han|जी|हाँ|हां|दर्ज कर दो|दर्ज करें|सबमिट|हो|होय|नोंदवा|पुढे जा)\b/i;
+  /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|submit|submit it|go ahead|please submit|file it|lodge it|do it|haan|ha|han)\b|(?:जी|हाँ|हां|दर्ज कर दो|दर्ज करें|सबमिट|हो|होय|नोंदवा|पुढे जा|करून टाका|पाठवा))/i;
 
 function inferCivicCategoryFromText(text: string): {
   category: CategoryType;
@@ -1505,33 +1519,33 @@ function inferCivicCategoryFromText(text: string): {
 } {
   const lower = text.toLowerCase();
   const isEmergency =
-    /\b(fire|electrocution|live wire|sparking|gas leak|collapse|building collapse|flooding|manhole open|open manhole|burst main|severe|emergency|accident|danger)\b/i.test(
+    /\b(fire|electrocution|live wire|sparking|gas leak|collapse|building collapse|flooding|manhole open|open manhole|burst main|severe|emergency|accident|danger)\b|(आग|गॅस गळती|गैस लीक|आपत्कालीन|धोका|अपघात|इमारत कोसळ|शॉर्ट सर्किट)/i.test(
       lower
     );
 
-  if (/\b(water|pipe|pipeline|leak|leakage|tap|contaminated|muddy|no water|tanker|पानी|पाणी|पाइप)\b/i.test(lower)) {
+  if (/\b(water|pipe|pipeline|leak|leakage|tap|contaminated|muddy|no water|tanker)\b|(पानी|पाणी|पाइप|पाईप|गळती|नळ|गढूळ|पाणीपुरवठा)/i.test(lower)) {
     return { category: 'WATER_SUPPLY', urgency: isEmergency ? 'CRITICAL' : 'HIGH', isEmergency };
   }
-  if (/\b(pothole|road|footpath|asphalt|bridge|crater|street damage|सड़क|गड्ढा|रस्ता|खड्डा)\b/i.test(lower)) {
+  if (/\b(pothole|road|footpath|asphalt|bridge|crater|street damage)\b|(सड़क|गड्ढा|रस्ता|खड्डा|खड्डे|फूटपाथ|पूल)/i.test(lower)) {
     return { category: 'ROADS_POTHOLES', urgency: isEmergency ? 'CRITICAL' : 'HIGH', isEmergency };
   }
-  if (/\b(garbage|trash|waste|bin|dump|litter|sweeping|कचरा|गंदगी)\b/i.test(lower)) {
+  if (/\b(garbage|trash|waste|bin|dump|litter|sweeping)\b|(कचरा|गंदगी|कचराकुंडी|स्वच्छता|दुर्गंधी)/i.test(lower)) {
     return { category: 'WASTE_MANAGEMENT', urgency: isEmergency ? 'CRITICAL' : 'MEDIUM', isEmergency };
   }
-  if (/\b(streetlight|street light|lamp|pole|dark|electric|wire|power|बिजली|लाईट|दिवा)\b/i.test(lower)) {
+  if (/\b(streetlight|street light|lamp|pole|dark|electric|wire|power)\b|(बिजली|लाईट|दिवा|पथदिवे|वीज|खांब|अंधार)/i.test(lower)) {
     return {
       category: 'ELECTRICITY_STREETLIGHTS',
       urgency: isEmergency ? 'CRITICAL' : 'MEDIUM',
       isEmergency,
     };
   }
-  if (/\b(drain|drainage|sewage|gutter|manhole|clog|overflow|toilet|sanitation|नाला|गटर|सीवर)\b/i.test(lower)) {
+  if (/\b(drain|drainage|sewage|gutter|manhole|clog|overflow|toilet|sanitation)\b|(नाला|गटर|गटार|सीवर|मॅनहोल|तुंबले|शौचालय)/i.test(lower)) {
     return { category: 'URBAN_SANITATION', urgency: isEmergency ? 'CRITICAL' : 'HIGH', isEmergency };
   }
-  if (/\b(mosquito|dengue|malaria|fogging|clinic|hospital|dead animal|stray|health|मच्छर|डेंगू)\b/i.test(lower)) {
+  if (/\b(mosquito|dengue|malaria|fogging|clinic|hospital|dead animal|stray|health)\b|(मच्छर|डास|डेंगू|मलेरिया|धूरफवारणी|आरोग्य)/i.test(lower)) {
     return { category: 'PUBLIC_HEALTH', urgency: isEmergency ? 'CRITICAL' : 'HIGH', isEmergency };
   }
-  if (/\b(bus|best bus|signal|traffic|stop|parking|transport|ट्रैफिक|सिग्नल)\b/i.test(lower)) {
+  if (/\b(bus|best bus|signal|traffic|stop|parking|transport)\b|(ट्रैफिक|सिग्नल|बस|वाहतूक)/i.test(lower)) {
     return { category: 'PUBLIC_TRANSPORT', urgency: isEmergency ? 'CRITICAL' : 'MEDIUM', isEmergency };
   }
   return { category: 'OTHER', urgency: isEmergency ? 'CRITICAL' : 'MEDIUM', isEmergency };
@@ -1549,7 +1563,7 @@ function extractLocationHints(
 } {
   const lower = text.toLowerCase();
   const wantsSavedAddress =
-    /\b(saved address|my address|home address|same address|registered address|profile address|मेरा पता|सेव किया पता|माझा पत्ता)\b/i.test(
+    /\b(saved address|my address|home address|same address|registered address|profile address)\b|(मेरा पता|सेव किया पता|माझा पत्ता|माझा सेव्ह केलेला पत्ता|जतन केलेला पत्ता|घरचा पत्ता)/i.test(
       lower
     );
 
@@ -1572,19 +1586,21 @@ function extractLocationHints(
   const pincodeMatch = text.match(/\b(400\d{3})\b/);
   const areaMatch = text.match(MUMBAI_AREA_HINT_REGEX);
   const roadMatch = text.match(
-    /\b([A-Za-z0-9.\s]{2,40}\b(?:road|rd|street|st|lane|marg|nagar|colony|chowk|station|circle|bridge|link road|highway|sector|cross|bazaar|market))\b/i
+    /\b([A-Za-z0-9.\s]{2,40}\b(?:road|rd|street|st|lane|marg|nagar|colony|chowk|station|circle|bridge|link road|highway|sector|cross|bazaar|market))\b|([^\s,]{2,25}\s+(?:रोड|मार्ग|रस्ता|नगर|कॉलनी|चौक|स्टेशन|गल्ली))/i
   );
   const nearMatch = text.match(/\b(?:near|opposite|opp\.?|beside|behind|outside)\s+([A-Za-z0-9.\s]{2,45})/i);
 
   if (areaMatch || pincodeMatch || roadMatch || nearMatch) {
-    const ward = areaMatch
-      ? normalizeMumbaiWard(areaMatch[0], user.address?.municipalWard || user.wardJurisdiction)
+    const matchedArea = areaMatch ? areaMatch[0] : '';
+    const ward = matchedArea
+      ? normalizeMumbaiWard(matchedArea, user.address?.municipalWard || user.wardJurisdiction)
       : user.address?.municipalWard
       ? normalizeMumbaiWard(user.address.municipalWard)
       : undefined;
+    const roadStr = roadMatch ? (roadMatch[1] || roadMatch[2] || '').trim() : '';
     return {
       ward,
-      streetAddress: roadMatch ? neutralizeUntrustedInput(roadMatch[1], 140) : undefined,
+      streetAddress: roadStr ? neutralizeUntrustedInput(roadStr, 140) : undefined,
       landmark: nearMatch ? neutralizeUntrustedInput(nearMatch[1], 100) : undefined,
       pincode: pincodeMatch ? pincodeMatch[1] : undefined,
       matched: true,
@@ -2133,8 +2149,35 @@ export async function runAgenticVoiceTurn(
   if (!finalReply) {
     const lower = sanitizedUserText.toLowerCase();
 
+    const localizedReviewChips =
+      currentLang === 'mr'
+        ? ['होय, सबमिट करा', 'फोटो जोडण्यासाठी फॉर्म उघडा']
+        : currentLang === 'hi'
+        ? ['हाँ, दर्ज कर दें', 'फ़ोटो जोड़ने के लिए फ़ॉर्म खोलें']
+        : currentLang === 'bho'
+        ? ['हाँ, दर्ज कर दीं', 'फोटो जोड़े खातिर फॉर्म खोलीं']
+        : ['Yes, submit it', 'Open form to add photo'];
+
+    const localizedLocationChips =
+      currentLang === 'mr'
+        ? ['माझे सध्याचे ठिकाण वापरा', 'माझा पत्ता वापरा']
+        : currentLang === 'hi'
+        ? ['मेरा वर्तमान स्थान उपयोग करें', 'मेरा पता इस्तेमाल करें']
+        : currentLang === 'bho'
+        ? ['हमार अभी के लोकेशन लीं', 'मेरा पता इस्तेमाल करें']
+        : ['Use my current location', 'Use my saved address'];
+
+    const localizedStarterChips =
+      currentLang === 'mr'
+        ? ['पाणी गळतीबद्दल तक्रार नोंदवा', 'माझी नवीनतम तक्रार तपासा', 'माझ्या तक्रारी दाखवा']
+        : currentLang === 'hi'
+        ? ['पानी के रिसाव की शिकायत दर्ज करें', 'मेरी ताज़ा शिकायत ट्रैक करें', 'मेरी शिकायतें दिखाएँ']
+        : currentLang === 'bho'
+        ? ['पानी लीकेज के शिकायत दर्ज करीं', 'हमार ताज़ा शिकायत ट्रैक करीं', 'हमार शिकायत देखाईं']
+        : ['Create a complaint about a water leak', 'Track my latest complaint', 'Show my complaints'];
+
     // 4a. Language switch
-    if (/\b(switch|change|speak|talk)\b.*\b(hindi|marathi|bhojpuri|english)\b|(हिंदी में|मराठीत|भोजपुरी में)/i.test(sanitizedUserText)) {
+    if (/\b(switch|change|speak|talk)\b.*\b(hindi|marathi|bhojpuri|english)\b|(हिंदी में|मराठीत|मराठी मध्ये|भोजपुरी में|इंग्रजीत|अंग्रेजी में)/i.test(sanitizedUserText)) {
       const target: LanguageCode = /marathi|मराठी/i.test(sanitizedUserText)
         ? 'mr'
         : /bhojpuri|भोजपुरी/i.test(sanitizedUserText)
@@ -2153,23 +2196,27 @@ export async function runAgenticVoiceTurn(
           : 'Done, I have switched the app language to English. How can I help you today?';
     }
     // 4b. GPS location request
-    else if (/\b(use my current location|detect my location|find my location|my gps|current location)\b|(मेरा लोकेशन|माझे लोकेशन)/i.test(sanitizedUserText)) {
+    else if (/\b(use my current location|detect my location|find my location|my gps|current location)\b|(मेरा लोकेशन|वर्तमान स्थान|माझे लोकेशन|माझं लोकेशन|सध्याचे ठिकाण|माझे सध्याचे ठिकाण|अभी के लोकेशन)/i.test(sanitizedUserText)) {
       await executeToolAction('detect_my_location', { reason: 'User requested current GPS location' });
       finalReply =
         currentLang === 'hi'
           ? 'मैं आपका वर्तमान लोकेशन और मुंबई वार्ड पता कर रही हूँ।'
           : currentLang === 'mr'
-          ? 'मी तुमचे सध्याचे लोकेशन आणि मुंबई वॉर्ड तपासत आहे.'
+          ? 'मी तुमचे सध्याचे ठिकाण आणि मुंबई वॉर्ड तपासत आहे.'
+          : currentLang === 'bho'
+          ? 'हम रउवा अभी के लोकेशन आ मुंबई वार्ड पता कर रहल बानी।'
           : 'I am detecting your current location and Mumbai ward right now.';
     }
     // 4c. Open form with draft / attach photo
-    else if (workingDraft && /\b(open form|open the form|attach photo|add photo|upload photo|photo|map pin|फ़ॉर्म|फॉर्म|फोटो)\b/i.test(sanitizedUserText)) {
+    else if (workingDraft && (/\b(open form|open the form|attach photo|add photo|upload photo|photo|map pin)\b/i.test(sanitizedUserText) || /(फ़ॉर्म|फॉर्म|फोटो|फ़ोटो)/i.test(sanitizedUserText))) {
       await executeToolAction('open_complaint_form_with_draft', {});
       finalReply =
         currentLang === 'hi'
           ? 'मैंने आपकी सारी जानकारी के साथ शिकायत फ़ॉर्म खोल दिया है ताकि आप फ़ोटो जोड़ सकें।'
           : currentLang === 'mr'
           ? 'मी तुमच्या सर्व माहितीसह तक्रार फॉर्म उघडला आहे, जेणेकरून तुम्ही फोटो जोडू शकाल.'
+          : currentLang === 'bho'
+          ? 'हम रउवा सब जानकारी भर के फॉर्म खोल देले बानी ताकि रउवा फोटो जोड़ सकीं।'
           : 'I have opened the complaint form pre-filled with your details so you can attach a photo or adjust the map pin.';
     }
     // 4d. Confirm & submit existing draft in REVIEW
@@ -2178,7 +2225,7 @@ export async function runAgenticVoiceTurn(
       if (res.ok && submittedGrievance) {
         finalReply = buildLocalizedSubmittedReply(currentLang, submittedGrievance);
       } else {
-        finalReply = String(res.error || res.message || 'Please confirm the location and issue summary so I can submit it.');
+        finalReply = String(res.error || res.message || (currentLang === 'mr' ? 'कृपया तक्रार सबमिट करण्यासाठी ठिकाण आणि समस्या निश्चित करा.' : 'Please confirm the location and issue summary so I can submit it.'));
       }
     }
     // 4e. Staff status update
@@ -2200,10 +2247,17 @@ export async function runAgenticVoiceTurn(
           status: nextStatus,
         });
         finalReply = res.ok
-          ? `Updated ticket ${res.trackingCode} to ${res.status}.`
+          ? currentLang === 'mr'
+            ? `तिकीट ${res.trackingCode} ची स्थिती ${res.status} अशी अद्यतनित केली आहे.`
+            : `Updated ticket ${res.trackingCode} to ${res.status}.`
+          : currentLang === 'mr'
+          ? `तुमच्या रांगेत ${codeMatch[1]} हे तिकीट सापडले नाही. कृपया ट्रॅकिंग कोड पुन्हा तपासा.`
           : `I could not find ticket ${codeMatch[1]} in your assigned queue. Please check the tracking code.`;
       } else {
-        finalReply = 'Please share the ticket tracking code you would like me to update.';
+        finalReply =
+          currentLang === 'mr'
+            ? 'कृपया तुम्हाला अद्यतनित करायचा असलेला तिकीट ट्रॅकिंग कोड सांगा.'
+            : 'Please share the ticket tracking code you would like me to update.';
       }
     }
     // 4f. Track complaint by code or "track my latest complaint"
@@ -2211,7 +2265,8 @@ export async function runAgenticVoiceTurn(
       /\b((?:MUM|GRV|[A-Z]{1,2})[-\s]?\d{4}[-\s]?\d{1,2}[-\s]?[A-Z0-9]{3,10}|(?:MUM|GRV)[-\s]?\d{2,4}[-\s]?[A-Z0-9]{2,8})\b/i.test(
         sanitizedUserText
       ) ||
-      /\b(track|status|check ticket|where is my complaint|ट्रैक|ट्रॅक|स्थिती|स्थिति)\b/i.test(lower)
+      /\b(track|status|check ticket|where is my complaint)\b/i.test(lower) ||
+      /(ट्रैक|ट्रॅक|स्थिती|स्थिति|तक्रार तपासा|नवीनतम तक्रार|ताज़ा शिकायत|स्टेटस)/i.test(sanitizedUserText)
     ) {
       const codeMatch = sanitizedUserText.match(
         /\b((?:MUM|GRV|[A-Z]{1,2})[-\s]?\d{4}[-\s]?\d{1,2}[-\s]?[A-Z0-9]{3,10}|(?:MUM|GRV)[-\s]?\d{2,4}[-\s]?[A-Z0-9]{2,8})\b/i
@@ -2226,8 +2281,16 @@ export async function runAgenticVoiceTurn(
               ? `तिकीट ${trackedGrievance.trackingCode} सध्या ${trackedGrievance.status} स्थितीत आहे. हे ${trackedGrievance.department || 'महानगरपालिका'} विभागाकडे आहे (${trackedGrievance.ward || 'मुंबई'}).`
               : `Ticket ${trackedGrievance.trackingCode} is currently ${trackedGrievance.status}, handled by ${trackedGrievance.department || 'Municipal Operations'} in ${trackedGrievance.ward || 'Mumbai'}.`;
         } else {
-          finalReply = `I could not find a complaint with code ${codeMatch[1]}. Would you like me to list your recent complaints instead?`;
-          suggestions = ['Show my complaints', 'Create a new complaint'];
+          finalReply =
+            currentLang === 'mr'
+              ? `${codeMatch[1]} या कोडची तक्रार सापडली नाही. मी तुमच्या अलीकडील तक्रारींची यादी दाखवू का?`
+              : currentLang === 'hi'
+              ? `कोड ${codeMatch[1]} से कोई शिकायत नहीं मिली। क्या मैं आपकी हालिया शिकायतें दिखाऊँ?`
+              : `I could not find a complaint with code ${codeMatch[1]}. Would you like me to list your recent complaints instead?`;
+          suggestions =
+            currentLang === 'mr'
+              ? ['माझ्या तक्रारी दाखवा', 'पाणी गळतीबद्दल तक्रार नोंदवा']
+              : ['Show my complaints', 'Create a new complaint'];
         }
       } else {
         // Track latest complaint from user's list
@@ -2244,23 +2307,32 @@ export async function runAgenticVoiceTurn(
         } else {
           finalReply =
             listRes.count === 0
-              ? 'You do not have any recent complaints yet. Would you like to file a new one now?'
+              ? currentLang === 'mr'
+                ? 'तुमच्या खात्यावर अजून कोणतीही तक्रार नोंदवलेली नाही. तुम्हाला आता नवीन तक्रार नोंदवायची आहे का?'
+                : currentLang === 'hi'
+                ? 'आपके खाते में अभी कोई शिकायत दर्ज नहीं है। क्या आप अभी नई शिकायत दर्ज करना चाहेंगे?'
+                : 'You do not have any recent complaints yet. Would you like to file a new one now?'
+              : currentLang === 'mr'
+              ? 'कृपया तुमचा ट्रॅकिंग कोड (उदा. MUM-2026-X892) सांगा म्हणजे मी त्याची स्थिती तपासू शकेन.'
               : 'Please share your tracking code (such as MUM-2026-X892) so I can check its live status.';
         }
       }
     }
     // 4g. List complaints / assigned field tasks
     else if (
-      /\b(my complaints|show my|list my|recent complaints|my reports|my tasks|assigned tasks|open tasks|queue|माझ्या तक्रारी|मेरी शिकायतें|मेरी शिकायत)\b/i.test(
+      /\b(my complaints|show my|list my|recent complaints|my reports|my tasks|assigned tasks|open tasks|queue)\b/i.test(
         sanitizedUserText
-      )
+      ) ||
+      /(माझ्या तक्रारी|तक्रारी दाखवा|मेरी शिकायतें|मेरी शिकायत|हमार शिकायत)/i.test(sanitizedUserText)
     ) {
       await executeToolAction('list_my_complaints', { limit: 5 });
       const count = listedGrievances?.length || 0;
       if (count > 0 && listedGrievances) {
         const top = listedGrievances[0];
         finalReply = isStaffRole(user.role)
-          ? `You have ${count} active tickets in your queue. The latest is ${top.trackingCode} (${top.status}) in ${top.ward || 'your ward'}.`
+          ? currentLang === 'mr'
+            ? `तुमच्या रांगेत ${count} सक्रिय तिकिटे आहेत. सर्वात नवीन ${top.trackingCode} (${top.status}) ${top.ward || 'तुमच्या वॉर्डमध्ये'} आहे.`
+            : `You have ${count} active tickets in your queue. The latest is ${top.trackingCode} (${top.status}) in ${top.ward || 'your ward'}.`
           : currentLang === 'hi'
           ? `आपकी ${count} हालिया शिकायतें मिली हैं। सबसे ताज़ा ${top.trackingCode} है जो अभी ${top.status} स्थिति में है।`
           : currentLang === 'mr'
@@ -2268,16 +2340,27 @@ export async function runAgenticVoiceTurn(
           : `I found ${count} recent complaints on your account. The most recent is ${top.trackingCode}, currently ${top.status}.`;
       } else {
         finalReply = isStaffRole(user.role)
-          ? 'Your assigned queue is currently clear with no pending tickets.'
+          ? currentLang === 'mr'
+            ? 'तुमच्या रांगेत सध्या कोणतेही प्रलंबित तिकीट नाही.'
+            : 'Your assigned queue is currently clear with no pending tickets.'
+          : currentLang === 'mr'
+          ? 'तुमच्या खात्यावर अजून कोणतीही तक्रार नोंदवलेली नाही. तुम्हाला कोणती नागरी समस्या नोंदवायची आहे ते सांगा, मी टप्प्याटप्प्याने मदत करेन.'
+          : currentLang === 'hi'
+          ? 'आपके खाते में अभी कोई शिकायत दर्ज नहीं है। कृपया बताएं क्या समस्या है, मैं कदम-दर-कदम शिकायत दर्ज करने में मदद कर सकती हूँ।'
           : 'You do not have any filed complaints yet. Tell me what civic issue you would like to report and I will create one step by step.';
       }
     }
     // 4h. Ward summary / statistics
-    else if (/\b(ward summary|ward stats|statistics|overview|how many complaints|open complaints)\b/i.test(lower)) {
+    else if (/\b(ward summary|ward stats|statistics|overview|how many complaints|open complaints)\b/i.test(lower) || /(वॉर्ड सारांश|एकूण तक्रारी|वार्ड आंकड़े)/i.test(sanitizedUserText)) {
       const areaHint = extractLocationHints(sanitizedUserText, user);
       const res = await executeToolAction('get_ward_summary', { ward: areaHint.ward });
       const s = res.summary;
-      finalReply = `Across ${areaHint.ward || 'Mumbai'}, there are ${s.total} total tickets: ${s.open} open, ${s.inProgress} in progress, and ${s.resolved} resolved (${s.critical} critical).`;
+      finalReply =
+        currentLang === 'mr'
+          ? `${areaHint.ward || 'मुंबई'} मध्ये एकूण ${s.total} तक्रारी आहेत: ${s.open} उघड्या, ${s.inProgress} प्रगतीपथावर, आणि ${s.resolved} सोडवलेल्या (${s.critical} अतितातडीच्या).`
+          : currentLang === 'hi'
+          ? `${areaHint.ward || 'मुंबई'} में कुल ${s.total} शिकायतें हैं: ${s.open} खुली, ${s.inProgress} प्रक्रिया में, और ${s.resolved} हल की जा चुकी हैं (${s.critical} गंभीर)।`
+          : `Across ${areaHint.ward || 'Mumbai'}, there are ${s.total} total tickets: ${s.open} open, ${s.inProgress} in progress, and ${s.resolved} resolved (${s.critical} critical).`;
     }
     // 4i. Continuing an existing complaint draft (collecting location or problem)
     else if (workingDraft && workingDraft.step !== 'SUBMITTED') {
@@ -2298,15 +2381,15 @@ export async function runAgenticVoiceTurn(
         });
         if (workingDraft && workingDraft.step === 'REVIEW') {
           finalReply = buildLocalizedReviewReply(currentLang, workingDraft);
-          suggestions = ['Yes, submit it', 'Open form to add photo'];
+          suggestions = localizedReviewChips;
         } else {
           finalReply =
             currentLang === 'hi'
               ? 'मैंने समस्या नोट कर ली है। कृपया बताएं यह मुंबई में किस सड़क, लैंडमार्क या इलाके में है? आप "मेरा लोकेशन इस्तेमाल करें" भी कह सकते हैं।'
               : currentLang === 'mr'
-              ? 'मी समस्या नोंदवून घेतली आहे. कृपया मुंबईत ही समस्या कोणत्या रस्त्यावर, लँडमार्क किंवा भागात आहे ते सांगा.'
+              ? 'मी समस्या नोंदवून घेतली आहे. कृपया मुंबईत ही समस्या कोणत्या रस्त्यावर, लँडमार्क किंवा भागात आहे ते सांगा. तुम्ही "माझे सध्याचे ठिकाण वापरा" असेही म्हणू शकता.'
               : 'I have noted the problem. Where in Mumbai is this located? Share the street, landmark, or area—or say "use my current location".';
-          suggestions = ['Use my current location', 'Use my saved address'];
+          suggestions = localizedLocationChips;
         }
       } else {
         // We already have the problem, now attach location and move to REVIEW
@@ -2322,19 +2405,24 @@ export async function runAgenticVoiceTurn(
           pincode: loc.pincode,
         });
         finalReply = buildLocalizedReviewReply(currentLang, workingDraft!);
-        suggestions = ['Yes, submit it', 'Open form to add photo'];
+        suggestions = localizedReviewChips;
       }
     }
     // 4j. Starting a brand-new complaint or describing a civic issue
     else if (
-      /\b(create|file|lodge|report|register|new complaint|complaint|issue|problem|water|leak|pipe|pothole|road|garbage|waste|trash|streetlight|light|drain|sewage|gutter|manhole|mosquito|tree|शिकायत|तक्रार|समस्या|पानी|पाणी|गड्ढा|खड्डा|कचरा)\b/i.test(
+      /\b(create|file|lodge|report|register|new complaint|complaint|issue|problem|water|leak|pipe|pothole|road|garbage|waste|trash|streetlight|light|drain|sewage|gutter|manhole|mosquito|tree)\b/i.test(
+        sanitizedUserText
+      ) ||
+      /(शिकायत|तक्रार|समस्या|पानी|पाणी|गळती|गड्ढा|खड्डा|कचरा|रस्ता|दिवा|पथदिवे|गटार|नाला|वीज)/i.test(
         sanitizedUserText
       )
     ) {
       const isGenericIntentOnly =
         /^(create|file|lodge|report|register|new)\s+(a\s+)?(new\s+)?(complaint|grievance|issue)(\s+please)?\.?$/i.test(
           sanitizedUserText
-        );
+        ) ||
+        /^(?:नवीन\s+)?तक्रार(?:\s+नोंदवा|\s+करायची आहे|\s+नोंदवायची आहे)?[.।?]?$/i.test(sanitizedUserText) ||
+        /^(?:नई\s+)?शिकायत(?:\s+दर्ज करें|\s+करनी है)?[.।?]?$/i.test(sanitizedUserText);
       if (isGenericIntentOnly) {
         await executeToolAction('update_complaint_draft', { step: 'PROBLEM' });
         finalReply =
@@ -2360,15 +2448,15 @@ export async function runAgenticVoiceTurn(
         });
         if (workingDraft && workingDraft.step === 'REVIEW') {
           finalReply = buildLocalizedReviewReply(currentLang, workingDraft);
-          suggestions = ['Yes, submit it', 'Open form to add photo'];
+          suggestions = localizedReviewChips;
         } else {
           finalReply =
             currentLang === 'hi'
               ? 'मैंने आपकी समस्या नोट कर ली है। यह मुंबई में किस इलाके या सड़क पर है? आप "मेरा लोकेशन इस्तेमाल करें" भी कह सकते हैं।'
               : currentLang === 'mr'
-              ? 'मी तुमची समस्या नोंदवून घेतली आहे. ही मुंबईत कोणत्या भागात किंवा रस्त्यावर आहे? तुम्ही "माझे लोकेशन वापरा" असेही म्हणू शकता.'
+              ? 'मी तुमची समस्या नोंदवून घेतली आहे. ही मुंबईत कोणत्या भागात किंवा रस्त्यावर आहे? तुम्ही "माझे सध्याचे ठिकाण वापरा" असेही म्हणू शकता.'
               : 'Got it, I have added the issue to your draft. Where in Mumbai is this located? Share the street or area, or say "use my current location".';
-          suggestions = ['Use my current location', 'Use my saved address'];
+          suggestions = localizedLocationChips;
         }
       }
     }
@@ -2380,7 +2468,7 @@ export async function runAgenticVoiceTurn(
           : currentLang === 'mr'
           ? `नमस्कार ${user.name || ''}, मी अनन्या आहे. मी तुम्हाला नवीन तक्रार नोंदवण्यासाठी किंवा जुनी तक्रार ट्रॅक करण्यासाठी मदत करू शकते. कशी मदत करू?`
           : `Namaste ${user.name || ''}, I am Ananya. I can guide you step by step to file a civic complaint, detect your location, or track any ticket. How can I help you?`;
-      suggestions = ['Create a complaint about a water leak', 'Track my latest complaint', 'Show my complaints'];
+      suggestions = localizedStarterChips;
     }
   }
 

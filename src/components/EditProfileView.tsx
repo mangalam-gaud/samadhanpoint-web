@@ -213,8 +213,7 @@ export const EditProfileView: React.FC<EditProfileViewProps> = ({
         console.warn('Profile sync notice (saved locally):', saveErr);
       }
 
-      // Update state and localStorage
-      sessionStorage.setItem('NAGRIK_MITRA_JWT_SESSION', JSON.stringify(updated));
+      // Update active in-memory React session state (auth stays in HttpOnly server cookie)
       onUpdateSession(updated);
       addToast('success', 'Profile Saved', 'Your account details have been securely updated.');
     } catch (err) {

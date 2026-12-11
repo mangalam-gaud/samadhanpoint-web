@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { getAuthToken } from '../lib/authMemory';
 import {
   Mic,
   MicOff,
   PhoneOff,
   Volume2,
+  VolumeX,
   MapPin,
   CheckCircle2,
   FileText,
@@ -20,35 +22,10 @@ import {
 } from 'lucide-react';
 import { CategoryType, LanguageCode, UrgencyLevel, UserSession } from '../types';
 import { LiveAudioEngine } from '../lib/liveAudioEngine';
+import { BrowserSpeechHandle, speakWithReliableBrowserTTS } from '../lib/browserSpeech';
 import { csrfFetch, safeResponseJson } from '../lib/csrf';
 import { useLanguage } from '../context/LanguageContext';
 import { useTTS } from '../context/TTSContext';
-
-function pickIndianFemaleBrowserVoice(langCode: LanguageCode): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return null;
-
-  const targetLocales =
-    langCode === 'mr'
-      ? ['mr-in', 'hi-in', 'en-in']
-      : langCode === 'hi' || langCode === 'bho'
-      ? ['hi-in', 'en-in']
-      : ['en-in', 'hi-in'];
-
-  const femaleHints = /(neerja|swara|heera|aditi|raveena|lekha|veena|aarohi|kavya|ananya|isha|priya|kalpana|shruti|female|woman|google हिन्दी|google मराठी)/i;
-  const maleHints = /(ravi|prabhat|madhur|hemant|rishi|male|man\b|david|mark|alex|daniel)/i;
-
-  for (const locale of targetLocales) {
-    const localeMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(locale));
-    const femaleMatch = localeMatches.find((v) => femaleHints.test(v.name) && !maleHints.test(v.name));
-    if (femaleMatch) return femaleMatch;
-    const nonMaleMatch = localeMatches.find((v) => !maleHints.test(v.name));
-    if (nonMaleMatch) return nonMaleMatch;
-  }
-
-  return voices.find((v) => femaleHints.test(v.name) && !maleHints.test(v.name)) || null;
-}
 
 interface LiveTranscriptItem {
   id: string;
@@ -159,7 +136,7 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
   const [voiceTransport, setVoiceTransport] = useState<'live' | 'handsfree'>('live');
   const [interimSpeech, setInterimSpeech] = useState<string>('');
   const [isRecordingClip, setIsRecordingClip] = useState(false);
-  const [autoSpeakOnText, setAutoSpeakOnText] = useState(false);
+  const [autoSpeakOnText, setAutoSpeakOnText] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
@@ -184,6 +161,8 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
   const mediaChunksRef = useRef<Blob[]>([]);
   const mediaRecordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sharedAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const browserSpeechRef = useRef<BrowserSpeechHandle | null>(null);
+  const studioTtsCooldownUntilRef = useRef<number>(0);
   const audioUnlockedRef = useRef(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const typedInputRef = useRef<HTMLInputElement | null>(null);
@@ -425,13 +404,8 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
     audioEngineRef.current?.dispose();
     audioEngineRef.current = null;
     sharedAudioElRef.current?.pause();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
-      }
-    }
+    browserSpeechRef.current?.cancel();
+    browserSpeechRef.current = null;
     setConnectionState('idle');
     setIsAiSpeaking(false);
     setIsThinking(false);
@@ -775,6 +749,16 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
           const errCode = ev?.error || '';
           setInputLevel(0);
           setInterimSpeech('');
+          if (errCode === 'language-not-supported' && recognition.lang === 'mr-IN') {
+            // Some browsers support hi-IN (Devanagari) even when mr-IN is unavailable
+            try {
+              recognition.lang = 'hi-IN';
+              recognition.start();
+              return;
+            } catch {
+              // fall through to recorder
+            }
+          }
           if (
             errCode === 'not-allowed' ||
             errCode === 'service-not-allowed' ||
@@ -847,16 +831,8 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
       liveReadyRef.current = false;
       fallbackTriggeredRef.current = false;
 
-      // Build WebSocket URL using current host + session token for reliable iframe/proxy auth
-      let sessionToken = userSession.token || '';
-      if (!sessionToken) {
-        try {
-          const jwtRaw = sessionStorage.getItem('NAGRIK_MITRA_JWT_SESSION');
-          if (jwtRaw) sessionToken = JSON.parse(jwtRaw)?.token || '';
-        } catch {
-          // ignore
-        }
-      }
+      // Build WebSocket URL using current host + in-memory session token (also authenticated via HttpOnly sp_session cookie)
+      const sessionToken = userSession.token || getAuthToken() || '';
 
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const params = new URLSearchParams({
@@ -1154,71 +1130,55 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
   };
 
   const playAnanyaAudio = useCallback(
-    async (itemId: string, textToSpeak: string, preGeneratedAudio?: { base64: string; mimeType?: string }) => {
+    async (
+      itemId: string,
+      textToSpeak: string,
+      preGeneratedAudio?: { base64: string; mimeType?: string },
+      explicitLang?: LanguageCode
+    ) => {
       sharedAudioElRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
+      browserSpeechRef.current?.cancel();
+      browserSpeechRef.current = null;
 
       setSpeakingItemId(itemId);
       setIsAiSpeaking(true);
 
+      const targetLang = explicitLang || languageRef.current;
+
       const speakWithBrowserFallback = () => {
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          try {
-            window.speechSynthesis.cancel();
-            const u = new SpeechSynthesisUtterance(textToSpeak.replace(/[*_`#•]/g, ' '));
-            const indianFemale = pickIndianFemaleBrowserVoice(languageRef.current);
-            if (indianFemale) {
-              u.voice = indianFemale;
-              u.lang = indianFemale.lang;
-            } else {
-              u.lang =
-                languageRef.current === 'mr'
-                  ? 'mr-IN'
-                  : languageRef.current === 'hi' || languageRef.current === 'bho'
-                  ? 'hi-IN'
-                  : 'en-IN';
-            }
-            u.onend = () => {
-              setSpeakingItemId(null);
-              setIsAiSpeaking(false);
-            };
-            u.onerror = () => {
-              setSpeakingItemId(null);
-              setIsAiSpeaking(false);
-            };
-            window.speechSynthesis.speak(u);
-            return;
-          } catch {
-            // fall through
-          }
-        }
-        setSpeakingItemId(null);
-        setIsAiSpeaking(false);
+        browserSpeechRef.current = speakWithReliableBrowserTTS({
+          text: textToSpeak,
+          language: targetLang,
+          onEnd: () => {
+            setSpeakingItemId(null);
+            setIsAiSpeaking(false);
+          },
+          onError: () => {
+            setSpeakingItemId(null);
+            setIsAiSpeaking(false);
+          },
+        });
       };
 
       try {
         let base64 = preGeneratedAudio?.base64 || '';
         let mimeType = preGeneratedAudio?.mimeType || 'audio/wav';
 
-        if (!base64) {
+        if (!base64 && Date.now() > studioTtsCooldownUntilRef.current) {
           const res = await csrfFetch('/api/voice/speak', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               text: textToSpeak.slice(0, 500),
-              language: languageRef.current,
+              language: targetLang,
             }),
           });
           const data = await safeResponseJson(res, { autoTranslate: false });
           if (res.ok && data?.audioBase64) {
             base64 = data.audioBase64;
             mimeType = data.mimeType || 'audio/wav';
+          } else {
+            studioTtsCooldownUntilRef.current = Date.now() + 60_000;
           }
         }
 
@@ -1250,13 +1210,8 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
     unlockAudioPlayback();
     if (speakingItemId === itemId) {
       sharedAudioElRef.current?.pause();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
+      browserSpeechRef.current?.cancel();
+      browserSpeechRef.current = null;
       setSpeakingItemId(null);
       setIsAiSpeaking(false);
       return;
@@ -1418,10 +1373,12 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
         ]);
 
         if (speakReplyAloud) {
+          const replyLang: LanguageCode = (data.languageChanged || data.language || languageRef.current) as LanguageCode;
           void playAnanyaAudio(
             replyId,
             replyText,
-            data.audioBase64 ? { base64: data.audioBase64, mimeType: data.audioMimeType } : undefined
+            data.audioBase64 ? { base64: data.audioBase64, mimeType: data.audioMimeType } : undefined,
+            replyLang
           );
         }
 
@@ -2039,6 +1996,31 @@ export const LiveVoiceCivicGuide: React.FC<LiveVoiceCivicGuideProps> = ({
           ) : (
             <Mic className="w-3.5 h-3.5" />
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            unlockAudioPlayback();
+            const next = !autoSpeakOnText;
+            setAutoSpeakOnText(next);
+            if (!next) {
+              sharedAudioElRef.current?.pause();
+              browserSpeechRef.current?.cancel();
+              browserSpeechRef.current = null;
+              setSpeakingItemId(null);
+              setIsAiSpeaking(false);
+            }
+          }}
+          className={`p-2 rounded-lg transition-colors cursor-pointer shrink-0 border ${
+            autoSpeakOnText
+              ? 'bg-surface-hover border-surface-border text-[#7d6340] dark:text-[#d4b98c]'
+              : 'bg-surface border-surface-border text-muted-foreground'
+          }`}
+          aria-label={autoSpeakOnText ? t('Mute voice replies', language) : t('Enable voice replies', language)}
+          title={autoSpeakOnText ? t('Voice replies on', language) : t('Voice replies muted', language)}
+        >
+          {autoSpeakOnText ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
         </button>
 
         <input

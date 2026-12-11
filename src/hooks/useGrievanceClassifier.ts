@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { CategoryType, UrgencyLevel, TriageAnalysisResult } from '../types';
 import { csrfFetch, safeResponseJson } from '../lib/csrf';
+import { getAuthToken } from '../lib/authMemory';
 
 import { Grievance } from '../types';
 interface UseGrievanceClassifierOptions {
@@ -64,17 +65,10 @@ export function useGrievanceClassifier({
       setError(null);
 
       try {
-        const sessionStr = sessionStorage.getItem('NAGRIK_MITRA_JWT_SESSION') || sessionStorage.getItem('MANGAUD_JWT_SESSION');
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (sessionStr) {
-          try {
-            const session = JSON.parse(sessionStr);
-            if (session.token) {
-              headers['Authorization'] = `Bearer ${session.token}`;
-            }
-          } catch (e) {
-            // Ignore token parse error
-          }
+        const authToken = getAuthToken();
+        if (authToken) {
+          headers['Authorization'] = `Bearer ${authToken}`;
         }
 
         const recentGrievances = grievancesRef.current.slice(0, 100).map(g => ({
